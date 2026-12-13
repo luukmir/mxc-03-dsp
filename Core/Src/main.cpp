@@ -605,22 +605,31 @@ static void MX_GPIO_Init(void)
   __HAL_RCC_GPIOE_CLK_ENABLE();
   __HAL_RCC_GPIOC_CLK_ENABLE();
   __HAL_RCC_GPIOF_CLK_ENABLE();
+  __HAL_RCC_GPIOG_CLK_ENABLE();
   __HAL_RCC_GPIOH_CLK_ENABLE();
   __HAL_RCC_GPIOD_CLK_ENABLE();
   __HAL_RCC_GPIOA_CLK_ENABLE();
 
   /*Configure GPIO pin Output Level */
   HAL_GPIO_WritePin(GPIOF, GPIO_PIN_7, GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(GPIOG, GPIO_PIN_1, GPIO_PIN_RESET);
 
-  /*Configure GPIO pin : PF7 */
+  /*Configure GPIO pin : PF7 (Front READY OUT) */
   GPIO_InitStruct.Pin = GPIO_PIN_7;
   GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
   HAL_GPIO_Init(GPIOF, &GPIO_InitStruct);
 
-  /*Configure GPIO pin : PF8 */
-  GPIO_InitStruct.Pin = GPIO_PIN_8;
+  /*Configure GPIO pin : PG1 (Rear READY OUT) */
+  GPIO_InitStruct.Pin = GPIO_PIN_1;
+  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
+  GPIO_InitStruct.Pull = GPIO_NOPULL;
+  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
+  HAL_GPIO_Init(GPIOG, &GPIO_InitStruct);
+
+  /*Configure GPIO pins : PF8 (Front READY IN), PF9 (Rear READY IN) */
+  GPIO_InitStruct.Pin = GPIO_PIN_8 | GPIO_PIN_9;
   GPIO_InitStruct.Mode = GPIO_MODE_INPUT;
   GPIO_InitStruct.Pull = GPIO_PULLDOWN;
   HAL_GPIO_Init(GPIOF, &GPIO_InitStruct);
@@ -638,6 +647,9 @@ void HAL_SAI_RxHalfCpltCallback(SAI_HandleTypeDef *hsai) {
   if (hsai == &hsai_BlockA1) {
     LinkSync::onFrontUsbBlockReceived(0U);
   }
+  if (hsai == &hsai_BlockB1) {
+    LinkSync::onRearUsbBlockReceived(0U);
+  }
   if (hsai == &hsai_BlockA4) {
     AudioPipeline::onMainAdcHalfComplete();
   }
@@ -646,6 +658,9 @@ void HAL_SAI_RxHalfCpltCallback(SAI_HandleTypeDef *hsai) {
 void HAL_SAI_RxCpltCallback(SAI_HandleTypeDef *hsai) {
   if (hsai == &hsai_BlockA1) {
     LinkSync::onFrontUsbBlockReceived(AudioConfig::DMABufferSize / 2U);
+  }
+  if (hsai == &hsai_BlockB1) {
+    LinkSync::onRearUsbBlockReceived(AudioConfig::DMABufferSize / 2U);
   }
   if (hsai == &hsai_BlockA4) {
     AudioPipeline::onMainAdcFullComplete();
