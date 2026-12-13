@@ -829,11 +829,31 @@ void renderMixScreen() {
   }
 }
 
+const char *fxCategoryLabel(EffectCategory cat) {
+  switch (cat) {
+  case EffectCategory::Dynamics:
+    return "DYN";
+  case EffectCategory::PitchFilter:
+    return "FILTER";
+  case EffectCategory::Drive:
+    return "DRIVE";
+  case EffectCategory::PreampEq:
+    return "PRE/EQ";
+  case EffectCategory::Modulation:
+    return "MOD";
+  case EffectCategory::Spatial:
+    return "SPACE";
+  case EffectCategory::None:
+  default:
+    return "";
+  }
+}
+
 void renderFxChainView() {
   constexpr int StartX{13};
   constexpr int SlotW{50};
-  constexpr int SlotH{82};
-  constexpr int SlotY{42};
+  constexpr int SlotH{78};
+  constexpr int SlotY{37};
   constexpr int SlotPitch{60};
 
   for (size_t i = 0U; i < FX::MaxChainCount; ++i) {
@@ -855,7 +875,7 @@ void renderFxChainView() {
       Display::fillRoundedRect(sx, SlotY, SlotW, SlotH, 6, Color::Surface);
       Display::drawDottedRect(sx, SlotY, SlotW, SlotH,
                               selected ? Color::Accent : Color::Border);
-      Display::drawTextCentered(cx, SlotY + 35, "---", Color::Muted,
+      Display::drawTextCentered(cx, SlotY + 34, "---", Color::Muted,
                                 Font::Small);
     } else if (!bypassed) {
       char costStr[8]{};
@@ -867,13 +887,13 @@ void renderFxChainView() {
                                selected ? Color::White : accent);
       Display::drawTextCentered(cx, centerTextY(SlotY + 1, 16, Font::Small),
                                 costStr, Color::Bg, Font::Small);
-      Display::drawTextCentered(cx, SlotY + 32, fx->shortName(), Color::White,
+      Display::drawTextCentered(cx, SlotY + 30, fx->shortName(), Color::White,
                                 Font::Medium);
       // Stylized pedal knob icons
-      Display::fillCircle(sx + 15, SlotY + 64, 5, Color::Border);
-      Display::fillCircle(sx + 35, SlotY + 64, 5, Color::Border);
-      Display::drawVLine(sx + 15, SlotY + 60, 4, Color::White);
-      Display::drawVLine(sx + 35, SlotY + 60, 4, Color::White);
+      Display::fillCircle(sx + 15, SlotY + 60, 5, Color::Border);
+      Display::fillCircle(sx + 35, SlotY + 60, 5, Color::Border);
+      Display::drawVLine(sx + 15, SlotY + 56, 4, Color::White);
+      Display::drawVLine(sx + 35, SlotY + 56, 4, Color::White);
     } else {
       char costStr[8]{};
       std::snprintf(costStr, sizeof(costStr), "%u",
@@ -886,41 +906,96 @@ void renderFxChainView() {
                                 costStr,
                                 canEnable ? Color::Muted : Color::Orange,
                                 Font::Small);
-      Display::drawTextCentered(cx, SlotY + 32, fx->shortName(), Color::Muted,
+      Display::drawTextCentered(cx, SlotY + 30, fx->shortName(), Color::Muted,
                                 Font::Medium);
-      Display::drawTextCentered(cx, SlotY + 60, "BYP", Color::Muted,
+      Display::drawTextCentered(cx, SlotY + 56, "BYP", Color::Muted,
                                 Font::Small);
     }
 
     if (selected) {
-      Display::fillDownTriangle(cx, 31, 5, Color::Accent);
-      Display::fillRect(sx + 6, SlotY + SlotH + 4, SlotW - 12, 3, Color::Accent);
+      Display::fillDownTriangle(cx, 29, 5, Color::Accent);
+      Display::fillRect(sx + 6, SlotY + SlotH + 3, SlotW - 12, 3,
+                        Color::Accent);
     }
   }
 
-  // Bottom details card (y = 138..164)
-  Display::fillRoundedRect(12, 138, 296, 26, 5, Color::Surface);
-  Display::drawRoundedRect(12, 138, 296, 26, 5, Color::Border);
+  // Bottom parameter preview card (y = 124..166, height 42 px)
+  constexpr int CardX{12};
+  constexpr int CardY{124};
+  constexpr int CardW{296};
+  constexpr int CardH{42};
+  Display::fillRoundedRect(CardX, CardY, CardW, CardH, 5, Color::Surface);
+  Display::drawRoundedRect(CardX, CardY, CardW, CardH, 5, Color::Border);
 
-  Effector *selFx{FX::getEffect(static_cast<size_t>(uiState.selectedFxSlot))};
+  const size_t selIdx{static_cast<size_t>(uiState.selectedFxSlot)};
+  Effector *selFx{FX::getEffect(selIdx)};
   if (selFx == nullptr) {
-    Display::drawText(22, centerTextY(138, 26, Font::Medium), "Empty Slot",
-                      Color::Muted, Font::Medium);
+    Display::fillRect(CardX + 3, CardY + 5, 3, CardH - 10, Color::Border);
+    Display::drawText(24, CardY + 7, "EMPTY SLOT", Color::Muted, Font::Medium);
+    Display::drawHLine(24, CardY + 21, 276, Color::DimSeg);
+    Display::drawText(24, CardY + 26, "Click to assign an effect", Color::Muted,
+                      Font::Small);
+    return;
+  }
+
+  const bool bypassed{FX::isBypassedEffect(selIdx)};
+  const bool canEnable{FX::canEnableEffect(selIdx)};
+  const Color accent{fxAccentColor(selFx)};
+
+  Display::fillRect(CardX + 3, CardY + 5, 3, CardH - 10,
+                    bypassed ? Color::Border : accent);
+
+  // Row 1: Full effect name (left) + category & DSP cost (right)
+  Display::drawText(24, CardY + 6, selFx->name(),
+                    bypassed ? Color::Text : Color::White, Font::Medium);
+
+  char metaStr[24]{};
+  if (bypassed && !canEnable) {
+    std::snprintf(metaStr, sizeof(metaStr), "LIMIT  DSP %u",
+                  static_cast<unsigned>(selFx->dspCostUnits()));
+    Display::drawTextRight(300, CardY + 7, metaStr, Color::Orange, Font::Small);
   } else {
-    Display::drawText(22, centerTextY(138, 26, Font::Medium), selFx->name(),
-                      Color::White, Font::Medium);
-    const bool bypassed{
-        FX::isBypassedEffect(static_cast<size_t>(uiState.selectedFxSlot))};
-    if (!bypassed) {
-      Display::fillRoundedRect(236, 142, 64, 17, 4, Color::Green);
-      Display::drawTextCentered(268, centerTextY(142, 17, Font::Small),
-                                "ACTIVE", Color::Bg, Font::Small);
-    } else {
-      Display::fillRoundedRect(236, 142, 64, 17, 4, Color::SurfaceHi);
-      Display::drawRoundedRect(236, 142, 64, 17, 4, Color::Border);
-      Display::drawTextCentered(268, centerTextY(142, 17, Font::Small),
-                                "BYPASS", Color::Muted, Font::Small);
+    std::snprintf(metaStr, sizeof(metaStr), "%s  DSP %u",
+                  fxCategoryLabel(selFx->category()),
+                  static_cast<unsigned>(selFx->dspCostUnits()));
+    Display::drawTextRight(300, CardY + 7, metaStr,
+                           bypassed ? Color::Muted : accent, Font::Small);
+  }
+
+  Display::drawHLine(24, CardY + 21, 276, Color::DimSeg);
+
+  // Row 2: Live parameter summary strip (auto-fitted to card width)
+  const size_t pCount{selFx->paramCount()};
+  int curX{24};
+  constexpr int MaxRightX{300};
+  constexpr int MoreBadgeReserve{20};
+  const Color valColor{bypassed ? Color::Text : Color::White};
+
+  for (size_t p = 0U; p < pCount; ++p) {
+    const EffectParamDesc desc{selFx->paramDesc(p)};
+    const float32_t val{selFx->getParam(p)};
+    char valStr[14]{};
+    formatEffectParam(selFx, p, valStr, sizeof(valStr), desc, val);
+
+    const int nameW{Display::measureTextWidth(desc.name, Font::Small)};
+    const int valW{Display::measureTextWidth(valStr, Font::Small)};
+    const int itemW{nameW + 3 + valW};
+    const bool hasMore{(p + 1U) < pCount};
+    const int limitX{hasMore ? (MaxRightX - MoreBadgeReserve) : MaxRightX};
+
+    if (curX + itemW > limitX) {
+      char moreStr[8]{};
+      std::snprintf(moreStr, sizeof(moreStr), "+%u",
+                    static_cast<unsigned>(pCount - p));
+      Display::drawTextRight(MaxRightX, CardY + 26, moreStr, Color::Muted,
+                             Font::Small);
+      break;
     }
+
+    Display::drawText(curX, CardY + 26, desc.name, Color::Muted, Font::Small);
+    Display::drawText(curX + nameW + 3, CardY + 26, valStr, valColor,
+                      Font::Small);
+    curX += itemW + 9;
   }
 }
 
