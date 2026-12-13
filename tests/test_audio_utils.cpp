@@ -3,9 +3,9 @@
  * @brief Unit tests for clampSample, clampGain, AudioMeter, and PitchTuner (YIN).
  */
 
-#include "audio_meter.hpp"
-#include "audio_system.hpp"
-#include "pitch_tuner.hpp"
+#include "audio/audio_meter.hpp"
+#include "audio/audio_system.hpp"
+#include "audio/pitch_tuner.hpp"
 #include "test_framework.hpp"
 #include <cmath>
 #include <cstring>

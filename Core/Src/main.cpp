@@ -21,18 +21,18 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
-#include "audio_meter.hpp"
-#include "audio_pipeline.hpp"
-#include "audio_system.hpp"
-#include "display_engine.hpp"
-#include "effects_chain.hpp"
-#include "link_sync.hpp"
-#include "pitch_tuner.hpp"
+#include "audio/audio_meter.hpp"
+#include "audio/audio_pipeline.hpp"
+#include "audio/audio_system.hpp"
+#include "audio/link_sync.hpp"
+#include "audio/pitch_tuner.hpp"
+#include "fx/effects_chain.hpp"
 #include "settings_storage.hpp"
 #include "tusb.h"
-#include "ui_controller.hpp"
-#include "ui_input_manager.hpp"
-#include "usb_hw.h"
+#include "ui/display_engine.hpp"
+#include "ui/ui_controller.hpp"
+#include "ui/ui_input_manager.hpp"
+#include "usb/usb_hw.h"
 
 /* USER CODE END Includes */
 

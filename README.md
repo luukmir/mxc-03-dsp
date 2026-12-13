@@ -112,10 +112,10 @@ flowchart LR
 | **Main USB ソフトウェア ASRC** | `AudioResampler::Controller`（F411 と共通モジュール）<br/>- Feedback 対応ホスト: ビットパーフェクト・バイパス（`mode = 1: FeedbackLocked`）<br/>- Feedback 非対応ホスト: 2 段階自動判別（`mode = 2: AsrcNoFbPoll` / `mode = 3: AsrcFbIgnored`: `|err| > 224` かつ 100 ms 窓非収束 400 ms で OS バースト誤爆を防止）→ **16-tap ポリフェーズ Windowed-Sinc FIR（Kaiser 窓 β=8.5, 64 相＋相間線形補間, 4.1 KB Flash）**＋臨界減衰 PI 制御（±1.5%） |
 | **録音ソース選択** | `AudioPipeline::RecordSource` — `SYS` タブの `Loopback` で切替可能（`OFF`: `AdcPostFx` ADC 楽器入力＋FX 適用後 / `ON`: `MasterLoopback` マスターミックス） |
 | **DMA 構成** | SAI4_A / SAI4_B: **BDMA** Ch0/Ch1（Circular、`.sram4` 配置）<br/>SAI1_A / SAI1_B: **DMA1** Stream0/Stream1（Circular） |
-| **エフェクトチェーン** | 最大 5 スロット（`FX::MaxChainCount = 5`：EQ / 歪み系 / モジュレーション系 / 空間系などへ拡張可能）、スロット別バイパス対応（初期状態すべて BYPASS）、`EffectParamDesc` による自己記述パラメータ API・スレッドセーフ（atomic）更新<br/>- 実装済み Slot 0: **BassPreAmp**（Low Shelf 60 Hz / High Shelf 4 kHz、最大 +18 dB、VOL 0–150%）<br/>- 実装済み Slot 1: **AutoWah**（エンベロープ追従 Biquad、SENS / RESO / MIX / GAIN） |
+| **エフェクトチェーン** | 最大 5 スロット（`FX::MaxChainCount = 5`）に **全 15 種類の内蔵カタログ**から自由に割り当て・差し替え可能（UI の `FX` タブ `TYPE` 行で切替、重複割当自動スキップ、初期状態すべて BYPASS）<br/>- **Dynamics**: `NoiseGate` (`GAT`), `BassCompressor` (`CMP`)<br/>- **Pitch / Filter**: `SubOctaver` (`OCT`), `AutoWah` (`WAH`)<br/>- **Drive**: `BassOverdrive` (`DRV`, 2x OS), `BassFuzz` (`FUZ`, 2x OS)<br/>- **Preamp / EQ / Cab**: `BassPreAmp` (`PRE`), `GraphicEq` (`EQ3`), `CabinetSim` (`CAB`, 32-tap FIR + 4 Cab)<br/>- **Modulation**: `StereoChorus` (`CHO`), `Flanger` (`FLG`), `Phaser` (`PHS`), `Tremolo` (`TRM`)<br/>- **Spatial**: `StereoDelay` (`DLY`, 最大 650 ms / Ping-Pong), `HallReverb` (`REV`, 4x4 Hadamard FDN) |
 | **ミキサー系統** | **8ch 入力（2 Mono / 1 Stereo ADC ＋ 3 Stereo USB）＋ Master 出力**<br/>UI ストリップ：Mono 時 6 ストリップ（`In 1` / `In 2` / `USB 1` / `USB 2` / `USB 3` / `Master`）、Stereo 時 5 ストリップ（`Stereo In` / `USB 1–3` / `Master`）、1% 刻み＋速度感応エンコーダ加速（`1x→2x→5x→10x`） |
 | **レベルメーター / チューナー** | `AudioMeter`（ISR ロックフリーピーク取得 → メインループ `-48..0 dB` 減衰・ピークホールド・CLIP ラッチ）<br/>`PitchTuner`（ADC ドライ音 8 倍デシメーション → 6 kHz メインループ YIN ピッチ検出、`B0 30.87 Hz` 対応、A4 基準 438–445 Hz、サイレントチューニング用 `MUTE/THRU` 切替） |
-| **設定の不揮発保存** | `SettingsStorage`（内蔵 Flash Sector 7 `0x080E0000` / 128 KB に 192 B CRC32 付きレコードをログ追記、最大 682 スロット）<br/>- ミキサー音量・Input Mode・Loopback・FX バイパス/パラメータ・Tuner A4/Mute を変更後 **3 秒静止で自動保存**（~0.3 ms、無変更スキップ）<br/>- 起動時（オーディオ DMA 開始前）に 600 スロット到達で自動コンパクション、`SYS` タブから 2 段階確認付き `Factory Reset` に対応 |
+| **設定の不揮発保存** | `SettingsStorage`（内蔵 Flash Sector 7 `0x080E0000` / 128 KB に 192 B CRC32 付き v2 レコードをログ追記、最大 682 スロット）<br/>- ミキサー音量・Input Mode・Loopback・**FX スロット割当 ID** / バイパス / パラメータ・Tuner A4/Mute を変更後 **3 秒静止で自動保存**（~0.3 ms、無変更スキップ）<br/>- 起動時（オーディオ DMA 開始前）に 600 スロット到達で自動コンパクション、`SYS` タブから 2 段階確認付き `Factory Reset` に対応 |
 
 ---
 
@@ -143,45 +143,21 @@ flowchart LR
 MXC-03/
 ├── Core/
 │   ├── Inc/
-│   │   ├── audio_system.hpp        # オーディオ設定、変換/クランプ、DMAバッファ宣言、Mixer状態
-│   │   ├── audio_ring_buffer.hpp   # std::atomic ロックフリー・リングバッファ (オーバーラン保護付き)
-│   │   ├── audio_resampler.hpp     # ソフトウェア ASRC (分離カーネル) + 2段階 Feedback 自動判別 + PI制御 (F411共通)
-│   │   ├── audio_pipeline.hpp      # 1 ms オーディオブロック処理・Mono/Stereo切替・録音ソース切替
-│   │   ├── audio_meter.hpp         # ロックフリー 6ストリップ・ピークレベルメーター (dBバリスティクス・ピークホールド・CLIP)
-│   │   ├── pitch_tuner.hpp         # 5弦ベース対応 YIN クロマチックチューナー (6 kHz デシメーション)
-│   │   ├── link_sync.hpp           # F411 間 I2S LinkSync 2ch 受信ハンドシェイク・フェードイン制御
+│   │   ├── main.h / stm32h7xx_*.h  # STM32CubeMX / HAL 基本ヘッダ
 │   │   ├── tusb_config.h           # TinyUSB 設定 (STM32H7 rhport 0 FS, UAC 1.0 Full-Duplex)
-│   │   ├── usb_hw.h                # USB_OTG_HS クロック/GPIO/NVIC 初期化 & VBUS sensing OFF
-│   │   ├── usb_descriptors.h       # UAC 1.0 インターフェース/EP/Entity ID・フォーマット定義
-│   │   ├── usb_audio_app.hpp       # TinyUSB 音声状態 API・Live Expressions 診断構造体 (gUsbAudioDbg)
-│   │   ├── effector.hpp            # エフェクター抽象基底クラス + EffectParamDesc 自己記述メタデータ
-│   │   ├── effects_chain.hpp       # 5スロット・エフェクトチェーン管理 (atomic バイパス)
-│   │   ├── bass_preamp.hpp         # 2バンド・ベースプリアンプ (Low/High Shelf, UI パラメータ公開)
-│   │   ├── auto_wah.hpp            # エンベロープ追従オートワウ (UI パラメータ公開)
-│   │   ├── display_engine.hpp      # 320x172 インデックスカラー描画・水平 Dirty Span RLE 転送
-│   │   ├── font5x7_ascii.hpp       # 5x7 ASCII ビットマップフォント (小バッジ用)
-│   │   ├── font_modern.hpp         # ピクセルグリッド設計高精細フォント (Small 9px / Medium 11px / Large 32px)
 │   │   ├── settings_storage.hpp    # 内蔵 Flash Sector 7 (CRC32 + 3秒オートセーブ + 起動時コンパクション)
-│   │   ├── ui_controller.hpp       # 4タブ UI ステートマシン (MIX / FX / TUNE / SYS)
-│   │   └── ui_input_manager.hpp    # TIM3 速度感応アクセラレーション / ボタン / UART イベントキュー
+│   │   ├── audio/                  # オーディオ基盤 (system, ring_buffer, resampler, pipeline, meter, tuner, link_sync)
+│   │   ├── fx/                     # FX 基盤 + 全 15 エフェクト (effector, fx_dsp_utils, effects_chain, 15 effects)
+│   │   ├── ui/                     # 320x172 UI & 描画 (display_engine, fonts, ui_controller, ui_input_manager)
+│   │   └── usb/                    # TinyUSB ハードウェア・ディスクリプタ・UAC 1.0 アプリ (usb_hw, usb_descriptors, usb_audio_app)
 │   └── Src/
 │       ├── main.cpp                # ペリフェラル初期化、TinyUSB 起動、NVIC 優先度設定、HAL コールバック配線
-│       ├── audio_system.cpp        # DMAバッファ (.sram4配置含む)・RX/TX リングバッファ実体
-│       ├── audio_resampler.cpp     # 16-tap ポリフェーズ Windowed-Sinc FIR カーネル、PI ループ、自動判別ステートマシン
-│       ├── audio_pipeline.cpp      # ADC (Mono/Stereo) → チューナータップ → FX → 録音 → 3系統USB → メーター＆出力
-│       ├── audio_meter.cpp         # 6ストリップ・レベルメーター計算
-│       ├── pitch_tuner.cpp         # YIN (CMNDF + 放物線補間 + 3点メディアン) ピッチ検出
-│       ├── link_sync.cpp           # LinkSync Front/Rear 独立ハンドシェイク・切断監視
-│       ├── usb_hw.c                # OTG_HS ハードウェア初期化・tusb_time_millis_api()
-│       ├── usb_descriptors.c       # UAC 1.0 Full-Duplex ディスクリプタ一式 ("MXC-03", PID 0x5731)
-│       ├── usb_audio_app.cpp       # TinyUSB 制御/RX/TX コールバック・TIM4 Feedback・動的 Mic パケット制御
-│       ├── effects_chain.cpp       # エフェクトチェーン実行 (全スロット初期バイパス)
-│       ├── bass_preamp.cpp         # CMSIS-DSP Biquad 係数計算・atomic パラメータ制御
-│       ├── auto_wah.cpp            # ステレオ対応エンベロープ検出・atomic パラメータ制御
-│       ├── display_engine.cpp      # 描画プリミティブ・高精細フォント・ハイブリッド 1B/2B RLE 非同期送信
 │       ├── settings_storage.cpp    # Flash Word (32B) ログ追記・CRC32検証・Factory Reset 実装
-│       ├── ui_controller.cpp       # 4タブ UI (6ストリップ・ブロックメーター/ペダルボードFX/チューナー/SYS設定)
-│       └── ui_input_manager.cpp    # 入力ポーリング・デバウンス・長押し・速度加速・UART エラー復帰
+│       ├── audio/                  # オーディオパイプライン・ASRC・メーター・YIN チューナー・LinkSync 実装
+│       ├── fx/                     # 5スロット動的チェーン＆15エフェクト DSP 実装
+│       ├── ui/                     # 描画プリミティブ・RLE 転送・4タブ UI・入力マネージャ実装
+│       └── usb/                    # OTG_HS 初期化・UAC 1.0 ディスクリプタ・TinyUSB コールバック実装
+├── tests/                          # Host C++ ユニットテスト (RingBuffer / ASRC / LinkSync / AudioUtils / 全15エフェクト)
 ├── Middlewares/Third_Party/tinyusb/
 │   ├── LICENSE                     # TinyUSB MIT License
 │   └── src/                        # TinyUSB v0.21.0 最小構成 (core / audio_device / dwc2_stm32)

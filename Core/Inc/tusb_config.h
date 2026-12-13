@@ -10,7 +10,7 @@
 extern "C" {
 #endif
 
-#include "usb_descriptors.h"
+#include "usb/usb_descriptors.h"
 
 //--------------------------------------------------------------------
 // Common Configuration
