@@ -47,6 +47,9 @@ constexpr uint8_t AutoShedLoadThresholdPct{82U};
 /** @brief Consecutive 1 ms overload blocks required before auto-shedding triggers. */
 constexpr uint32_t AutoShedHoldBlocks{50U};
 
+/** @brief Consecutive silent 1 ms blocks (both input and wet tail) before FX sleep. */
+constexpr uint32_t AutoSleepHoldBlocks{1500U};
+
 /** @brief Unique identifier for every effect in the built-in catalog. */
 enum class EffectId : uint8_t {
   None = 0U,
@@ -85,6 +88,8 @@ struct DspStats {
   volatile uint8_t audioLoadPct{0U};      ///< Smoothed measured audio CPU load (%)
   volatile uint8_t peakLoadPct{0U};       ///< Decaying peak audio CPU load (%)
   volatile uint8_t budgetUsedUnits{0U};   ///< Active effects static budget sum (0..100)
+  volatile uint8_t fxSleeping{0U};        ///< 1 when FX chain is auto-sleeping on silence
+  volatile uint32_t sleepTransitions{0U}; ///< Number of times FX entered auto-sleep
   volatile uint32_t autoShedCount{0U};    ///< Count of overload auto-bypasses
   volatile uint32_t deniedEnableCount{0U};///< Count of ON attempts blocked by DSP limit
 };
@@ -153,6 +158,15 @@ bool consumeOverloadNotice();
 
 /** @brief Reset DSP load telemetry counters (for init / unit tests). */
 void resetDspStats();
+
+/** @brief Enable or disable automatic FX sleep when instrument input & tails are silent. */
+void setAutoSleepEnabled(bool enabled);
+
+/** @brief Return true if automatic FX sleep on silence is enabled. */
+bool isAutoSleepEnabled();
+
+/** @brief Return true if active FX processing is currently suspended due to silence. */
+bool isSleeping();
 
 /** @brief Get the EffectId currently assigned to slot @p index. */
 EffectId getSlotEffectId(size_t index);

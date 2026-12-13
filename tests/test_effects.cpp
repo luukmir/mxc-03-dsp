@@ -420,3 +420,60 @@ TEST_CASE(fx_dsp_budget_and_auto_shedding) {
   CHECK(FX::canEnableEffect(2U));
   CHECK(FX::setBypass(2U, false));
 }
+
+TEST_CASE(fx_auto_sleep_and_tail_preserve) {
+  FX::initializeChain();
+  FX::setAutoSleepEnabled(true);
+
+  // Activate HallReverb on slot 4 with short 0.5 s decay
+  FX::hallReverb.setParam(0U, 0.5f); // DECAY 0.5 s
+  FX::hallReverb.setParam(3U, 0.0f); // PREDLY 0 ms
+  FX::hallReverb.setParam(4U, 60.0f);
+  CHECK(FX::setBypass(4U, false));
+  CHECK(!FX::isSleeping());
+
+  std::array<float32_t, kBlockFrames> l{}, r{};
+
+  // 1. Constant DC offset (+0.02f, simulating analog/ADC offset with no bass)
+  //    must converge through the DC tracker and enter FX sleep without false wake.
+  for (uint32_t ms = 0U; ms < FX::AutoSleepHoldBlocks + 400U; ++ms) {
+    l.fill(0.02f);
+    r.fill(0.02f);
+    FX::processChain(l.data(), r.data(), kBlockFrames);
+  }
+  CHECK(FX::isSleeping());
+  CHECK(FX::gDspStats.sleepTransitions >= 1U);
+
+  // 2. First 1 ms block of a 41.2 Hz (E1) bass note wakes FX with zero latency
+  uint32_t idx{0U};
+  fillSine(l, r, 41.2f, 0.4f, idx);
+  FX::processChain(l.data(), r.data(), kBlockFrames);
+  CHECK(!FX::isSleeping());
+
+  // Feed a few blocks to excite the reverb tail
+  for (int ms = 0; ms < 20; ++ms) {
+    fillSine(l, r, 110.0f, 0.5f, idx);
+    FX::processChain(l.data(), r.data(), kBlockFrames);
+  }
+
+  // 3. During audible reverb tail (300 ms after input stops), FX stays awake
+  float32_t tailPeak{0.0f};
+  for (int ms = 0; ms < 300; ++ms) {
+    l.fill(0.0f);
+    r.fill(0.0f);
+    FX::processChain(l.data(), r.data(), kBlockFrames);
+    if (ms == 100) {
+      tailPeak = blockPeak(l);
+    }
+  }
+  CHECK(tailPeak > 0.01f);
+  CHECK(!FX::isSleeping());
+
+  // 4. After reverb tail dies out + 1.5 s hold, FX cleanly re-enters sleep
+  for (uint32_t ms = 0U; ms < FX::AutoSleepHoldBlocks + 2500U; ++ms) {
+    l.fill(0.0f);
+    r.fill(0.0f);
+    FX::processChain(l.data(), r.data(), kBlockFrames);
+  }
+  CHECK(FX::isSleeping());
+}

@@ -152,6 +152,7 @@ struct ControllerState {
   uint32_t lastTickMs{0U};
   uint32_t lastRenderMs{0U};
   uint8_t prevCpuLoadPct{0U};
+  bool prevFxSleeping{false};
   bool prevAnyClipping{false};
   bool prevMicStreaming{false};
   bool prevToastActive{false};
@@ -608,11 +609,16 @@ void renderHeader() {
   } else if (uiState.activeTab == Tab::Fx) {
     const unsigned cpuPct{static_cast<unsigned>(FX::gDspStats.audioLoadPct)};
     const unsigned budPct{static_cast<unsigned>(FX::gDspStats.budgetUsedUnits)};
-    std::snprintf(badge, sizeof(badge), "CPU %u%% (%u/%u)", cpuPct, budPct,
-                  static_cast<unsigned>(FX::MaxDspBudgetUnits));
-    badgeFg = (cpuPct >= 70U || budPct >= FX::MaxDspBudgetUnits)
-                  ? Color::Orange
-                  : ((cpuPct >= 45U) ? Color::Yellow : Color::Green);
+    if (FX::isSleeping()) {
+      std::snprintf(badge, sizeof(badge), "CPU %u%% SLEEP", cpuPct);
+      badgeFg = Color::Muted;
+    } else {
+      std::snprintf(badge, sizeof(badge), "CPU %u%% (%u/%u)", cpuPct, budPct,
+                    static_cast<unsigned>(FX::MaxDspBudgetUnits));
+      badgeFg = (cpuPct >= 70U || budPct >= FX::MaxDspBudgetUnits)
+                    ? Color::Orange
+                    : ((cpuPct >= 45U) ? Color::Yellow : Color::Green);
+    }
     drawPill = false;
   } else {
     const size_t activeFx{FX::activeEffectCount()};
@@ -1368,12 +1374,15 @@ void tick(uint32_t nowMs) {
     isRenderNeeded = true;
   }
 
-  // Gently refresh FX tab header CPU% when load changes (max ~4 Hz).
+  // Gently refresh FX tab header CPU% / SLEEP state when it changes (max ~4 Hz).
   if (viewTab == Tab::Fx && !uiState.isTabSelect &&
       (nowMs - uiState.lastRenderMs) >= 250U) {
     const uint8_t curLoad{FX::gDspStats.audioLoadPct};
-    if (curLoad != uiState.prevCpuLoadPct) {
+    const bool curSleep{FX::isSleeping()};
+    if (curLoad != uiState.prevCpuLoadPct ||
+        curSleep != uiState.prevFxSleeping) {
       uiState.prevCpuLoadPct = curLoad;
+      uiState.prevFxSleeping = curSleep;
       isRenderNeeded = true;
     }
   }

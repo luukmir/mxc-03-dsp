@@ -6,17 +6,26 @@
 
 #include "fx/effects_chain.hpp"
 #include "audio/audio_system.hpp"
+#include <cmath>
 
 namespace FX {
 namespace {
 constexpr float32_t kFs{static_cast<float32_t>(AudioConfig::SampleRate)};
+constexpr float32_t kWakeAcThreshold{0.0005f};  // ~ -66 dBFS AC input wakes immediately
+constexpr float32_t kTailOutThreshold{0.0003f}; // ~ -70.5 dBFS wet tail keeps FX awake
+constexpr float32_t kDcTrackAlpha{0.0013f};     // ~10 Hz 1-pole DC tracker @ 48 kHz
 
 std::array<std::atomic<uint8_t>, MaxChainCount> slotEffectIds{};
 std::atomic<bool> overloadNoticePending{false};
+std::atomic<bool> autoSleepEnabled{true};
+std::atomic<bool> fxSleepingState{false};
 
 uint32_t emaLoadQ8{0U};
 uint32_t peakHoldCounter{0U};
 uint32_t consecutiveOverloadBlocks{0U};
+uint32_t sleepHoldBlocksRemaining{AutoSleepHoldBlocks};
+float32_t inDcL{0.0f}, inDcR{0.0f};
+float32_t outDcL{0.0f}, outDcR{0.0f};
 
 constexpr std::array<EffectId, MaxChainCount> kDefaultSlots{{
     EffectId::Compressor,
@@ -134,13 +143,38 @@ void resetDspStats() {
   gDspStats.budgetCycles = 550000U;
   gDspStats.audioLoadPct = 0U;
   gDspStats.peakLoadPct = 0U;
+  gDspStats.fxSleeping = 0U;
+  gDspStats.sleepTransitions = 0U;
   gDspStats.autoShedCount = 0U;
   gDspStats.deniedEnableCount = 0U;
   emaLoadQ8 = 0U;
   peakHoldCounter = 0U;
   consecutiveOverloadBlocks = 0U;
+  sleepHoldBlocksRemaining = AutoSleepHoldBlocks;
+  inDcL = 0.0f;
+  inDcR = 0.0f;
+  outDcL = 0.0f;
+  outDcR = 0.0f;
+  fxSleepingState.store(false, std::memory_order_relaxed);
   overloadNoticePending.store(false, std::memory_order_relaxed);
   refreshBudgetTelemetry();
+}
+
+void setAutoSleepEnabled(bool enabled) {
+  autoSleepEnabled.store(enabled, std::memory_order_release);
+  if (!enabled) {
+    fxSleepingState.store(false, std::memory_order_release);
+    gDspStats.fxSleeping = 0U;
+    sleepHoldBlocksRemaining = AutoSleepHoldBlocks;
+  }
+}
+
+bool isAutoSleepEnabled() {
+  return autoSleepEnabled.load(std::memory_order_relaxed);
+}
+
+bool isSleeping() {
+  return fxSleepingState.load(std::memory_order_relaxed);
 }
 
 void initializeChain() {
@@ -169,6 +203,9 @@ void initializeChain() {
 
 FX_HOT_FUNC void processChain(float32_t *pLeft, float32_t *pRight,
                               uint32_t numFrames) {
+  // Gather active slots first so we skip all work immediately when all bypassed.
+  Effector *activeList[MaxChainCount]{};
+  size_t activeCount{0U};
   for (size_t i = 0U; i < MaxChainCount; ++i) {
     if (isBypassed[i].load(std::memory_order_acquire)) {
       continue;
@@ -179,7 +216,89 @@ FX_HOT_FUNC void processChain(float32_t *pLeft, float32_t *pRight,
     }
     Effector *fx{getCatalogEffect(static_cast<EffectId>(rawId))};
     if (fx != nullptr) {
-      fx->process(pLeft, pRight, numFrames);
+      activeList[activeCount++] = fx;
+    }
+  }
+
+  if (activeCount == 0U) {
+    if (fxSleepingState.load(std::memory_order_relaxed)) {
+      fxSleepingState.store(false, std::memory_order_relaxed);
+      gDspStats.fxSleeping = 0U;
+    }
+    sleepHoldBlocksRemaining = AutoSleepHoldBlocks;
+    return;
+  }
+
+  const bool autoSleep{autoSleepEnabled.load(std::memory_order_relaxed)};
+  if (autoSleep) {
+    // Measure DC-rejected AC peak so analog/ADC DC offset never prevents sleep,
+    // while 5-string bass B0 (30.87 Hz) wakes on the very first 1 ms block.
+    float32_t dcL{inDcL};
+    float32_t dcR{inDcR};
+    float32_t inAcPeak{0.0f};
+    for (uint32_t i = 0U; i < numFrames; ++i) {
+      const float32_t xL{pLeft[i]};
+      const float32_t xR{pRight[i]};
+      dcL += kDcTrackAlpha * (xL - dcL);
+      dcR += kDcTrackAlpha * (xR - dcR);
+      const float32_t acL{std::fabs(xL - dcL)};
+      const float32_t acR{std::fabs(xR - dcR)};
+      const float32_t pk{(acL > acR) ? acL : acR};
+      if (pk > inAcPeak) {
+        inAcPeak = pk;
+      }
+    }
+    inDcL = FxDsp::flushDenormal(dcL);
+    inDcR = FxDsp::flushDenormal(dcR);
+
+    if (inAcPeak >= kWakeAcThreshold) {
+      sleepHoldBlocksRemaining = AutoSleepHoldBlocks;
+      if (fxSleepingState.load(std::memory_order_relaxed)) {
+        fxSleepingState.store(false, std::memory_order_release);
+        gDspStats.fxSleeping = 0U;
+      }
+    } else if (fxSleepingState.load(std::memory_order_relaxed)) {
+      // Instrument input is silent and previous FX tails have finished:
+      // bypass all FX DSP so USB-only mixer usage incurs zero FX CPU load.
+      return;
+    }
+  }
+
+  for (size_t i = 0U; i < activeCount; ++i) {
+    activeList[i]->process(pLeft, pRight, numFrames);
+  }
+
+  if (autoSleep) {
+    // Keep FX awake while spatial tails (reverb/delay) remain audible.
+    float32_t dcL{outDcL};
+    float32_t dcR{outDcR};
+    float32_t outAcPeak{0.0f};
+    for (uint32_t i = 0U; i < numFrames; ++i) {
+      const float32_t yL{pLeft[i]};
+      const float32_t yR{pRight[i]};
+      dcL += kDcTrackAlpha * (yL - dcL);
+      dcR += kDcTrackAlpha * (yR - dcR);
+      const float32_t acL{std::fabs(yL - dcL)};
+      const float32_t acR{std::fabs(yR - dcR)};
+      const float32_t pk{(acL > acR) ? acL : acR};
+      if (pk > outAcPeak) {
+        outAcPeak = pk;
+      }
+    }
+    outDcL = FxDsp::flushDenormal(dcL);
+    outDcR = FxDsp::flushDenormal(dcR);
+
+    if (outAcPeak >= kTailOutThreshold) {
+      sleepHoldBlocksRemaining = AutoSleepHoldBlocks;
+    } else if (sleepHoldBlocksRemaining > 0U) {
+      --sleepHoldBlocksRemaining;
+    } else {
+      for (size_t i = 0U; i < activeCount; ++i) {
+        activeList[i]->resetState();
+      }
+      fxSleepingState.store(true, std::memory_order_release);
+      gDspStats.fxSleeping = 1U;
+      ++gDspStats.sleepTransitions;
     }
   }
 }
@@ -246,6 +365,10 @@ bool setBypass(size_t index, bool bypass) {
       return false;
     }
     fx->resetState();
+    // Briefly wake FX when newly enabled so live CPU load is visible before auto-sleep.
+    sleepHoldBlocksRemaining = AutoSleepHoldBlocks;
+    fxSleepingState.store(false, std::memory_order_release);
+    gDspStats.fxSleeping = 0U;
   }
 
   isBypassed[index].store(bypass, std::memory_order_release);
