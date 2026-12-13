@@ -64,6 +64,12 @@ public:
   EffectParamDesc paramDesc(size_t index) const override;
   float32_t getParam(size_t index) const override;
   void setParam(size_t index, float32_t value) override;
+  void resetDefaults() override {
+    setSensitivity(6.0f);
+    setResonance(3.0f);
+    setMix(1.0f);
+    setMakeUpGain(1.5f);
+  }
 
 private:
   static float32_t clampValue(float32_t v, float32_t lo, float32_t hi) {

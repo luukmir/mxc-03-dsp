@@ -58,6 +58,11 @@ public:
   EffectParamDesc paramDesc(size_t index) const override;
   float32_t getParam(size_t index) const override;
   void setParam(size_t index, float32_t value) override;
+  void resetDefaults() override {
+    setBass(0.6f);
+    setTreble(0.5f);
+    setVolume(1.0f);
+  }
 
 private:
   struct EffectorSpecs {
