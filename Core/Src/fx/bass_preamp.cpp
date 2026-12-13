@@ -5,6 +5,7 @@
 
 #include "fx/bass_preamp.hpp"
 #include "audio/audio_system.hpp"
+#include "fx/fx_dsp_utils.hpp"
 #include <cmath>
 
 EffectParamDesc BassPreAmp::paramDesc(size_t index) const {
@@ -52,8 +53,8 @@ void BassPreAmp::setParam(size_t index, float32_t value) {
   }
 }
 
-void BassPreAmp::process(float32_t *pLeft, float32_t *pRight,
-                         uint32_t numFrames) {
+FX_HOT_FUNC void BassPreAmp::process(float32_t *pLeft, float32_t *pRight,
+                                     uint32_t numFrames) {
   if (needsUpdate_.exchange(false, std::memory_order_acquire)) {
     updateCoeffs();
   }

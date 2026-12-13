@@ -25,9 +25,10 @@ public:
   void setParam(size_t index, float32_t value) override;
   void resetDefaults() override;
   void resetState() override;
+  uint8_t dspCostUnits() const override { return 16U; }
 
 private:
-  static inline FX_HOT_FUNC float32_t fuzzShape(float32_t x, float32_t gain);
+  static FX_HOT_INLINE float32_t fuzzShape(float32_t x, float32_t gain);
 
   float32_t sampleRate_;
   std::atomic<float32_t> fuzz_{0.6f};

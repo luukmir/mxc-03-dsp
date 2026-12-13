@@ -5,6 +5,7 @@
 
 #include "fx/auto_wah.hpp"
 #include "arm_math.h"
+#include "fx/fx_dsp_utils.hpp"
 #include <array>
 #include <cmath>
 
@@ -57,21 +58,23 @@ void AutoWah::setParam(size_t index, float32_t value) {
   }
 }
 
-void AutoWah::process(float32_t *pLeft, float32_t *pRight, uint32_t numFrames) {
+FX_HOT_FUNC void AutoWah::process(float32_t *pLeft, float32_t *pRight,
+                                  uint32_t numFrames) {
   static std::array<float32_t, AudioConfig::FramesPerBlock> dryL{}, dryR{};
+  float32_t * __restrict dL{dryL.data()};
+  float32_t * __restrict dR{dryR.data()};
   const uint32_t frames{
       (numFrames <= AudioConfig::FramesPerBlock) ? numFrames
                                                  : AudioConfig::FramesPerBlock};
 
-  for (uint32_t i = 0U; i < frames; ++i) {
-    dryL[i] = pLeft[i];
-    dryR[i] = pRight[i];
-  }
-
   float32_t maxInThisBlock{0.0f};
   for (uint32_t i = 0U; i < frames; ++i) {
-    const float32_t absL{std::fabs(pLeft[i])};
-    const float32_t absR{std::fabs(pRight[i])};
+    const float32_t l{pLeft[i]};
+    const float32_t r{pRight[i]};
+    dL[i] = l;
+    dR[i] = r;
+    const float32_t absL{std::fabs(l)};
+    const float32_t absR{std::fabs(r)};
     const float32_t peak{(absL > absR) ? absL : absR};
     if (peak > maxInThisBlock) {
       maxInThisBlock = peak;
@@ -91,7 +94,7 @@ void AutoWah::process(float32_t *pLeft, float32_t *pRight, uint32_t numFrames) {
   } else {
     envelope_ = 0.99f * envelope_ + 0.01f * target;
   }
-
+  envelope_ = FxDsp::flushDenormal(envelope_);
   if (envelope_ > 1.0f) {
     envelope_ = 1.0f;
   }
@@ -101,15 +104,20 @@ void AutoWah::process(float32_t *pLeft, float32_t *pRight, uint32_t numFrames) {
     cutoff = maxHz;
   }
 
-  updateFilter(cutoff, reso);
+  if (std::fabs(cutoff - lastCutoff_) > 0.5f ||
+      std::fabs(reso - lastResonance_) > 0.01f) {
+    updateFilter(cutoff, reso);
+    lastCutoff_ = cutoff;
+    lastResonance_ = reso;
+  }
 
   arm_biquad_cascade_df1_f32(&filterL_, pLeft, pLeft, frames);
   arm_biquad_cascade_df1_f32(&filterR_, pRight, pRight, frames);
 
   const float32_t dryMixRate{1.0f - wetMixRate};
   for (uint32_t i = 0U; i < frames; ++i) {
-    pLeft[i] = ((dryL[i] * dryMixRate) + (pLeft[i] * wetMixRate)) * makeUp;
-    pRight[i] = ((dryR[i] * dryMixRate) + (pRight[i] * wetMixRate)) * makeUp;
+    pLeft[i] = ((dL[i] * dryMixRate) + (pLeft[i] * wetMixRate)) * makeUp;
+    pRight[i] = ((dR[i] * dryMixRate) + (pRight[i] * wetMixRate)) * makeUp;
   }
 }
 

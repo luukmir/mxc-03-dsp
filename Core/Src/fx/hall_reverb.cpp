@@ -1,6 +1,6 @@
 /**
  * @file hall_reverb.cpp
- * @brief 4x4 Hadamard FDN stereo hall reverb implementation.
+ * @brief 4x4 Hadamard FDN stereo hall reverb implementation (zero-call hot loop).
  */
 
 #include "fx/hall_reverb.hpp"
@@ -8,6 +8,8 @@
 
 HallReverb::HallReverb(float32_t sampleRate) : sampleRate_(sampleRate) {
   resetDefaults();
+  updateDerivedParams();
+  needsUpdate_.store(false, std::memory_order_relaxed);
   resetState();
 }
 
@@ -50,19 +52,22 @@ void HallReverb::setParam(size_t index, float32_t value) {
   case 0U:
     decaySec_.store(FxDsp::clampf(value, 0.3f, 6.0f),
                     std::memory_order_relaxed);
+    needsUpdate_.store(true, std::memory_order_release);
     break;
   case 1U:
     dampHz_.store(FxDsp::clampf(value, 1000.0f, 10000.0f),
                   std::memory_order_relaxed);
+    needsUpdate_.store(true, std::memory_order_release);
     break;
   case 2U:
     loCutHz_.store(FxDsp::clampf(value, 20.0f, 400.0f),
                    std::memory_order_relaxed);
-    needsLoCutUpdate_.store(true, std::memory_order_release);
+    needsUpdate_.store(true, std::memory_order_release);
     break;
   case 3U:
     preDelayMs_.store(FxDsp::clampf(value, 0.0f, 50.0f),
                       std::memory_order_relaxed);
+    needsUpdate_.store(true, std::memory_order_release);
     break;
   case 4U:
     mix_.store(FxDsp::clampf(value, 0.0f, 100.0f) * 0.01f,
@@ -96,42 +101,50 @@ void HallReverb::resetState() {
   dampState_.fill(0.0f);
 }
 
-FX_HOT_FUNC void HallReverb::process(float32_t *pLeft, float32_t *pRight,
-                                     uint32_t numFrames) {
-  if (needsLoCutUpdate_.exchange(false, std::memory_order_acquire)) {
-    wetHpf_.setCoeffs(FxDsp::makeHighPass(
-        sampleRate_, loCutHz_.load(std::memory_order_relaxed), 0.707f));
-  }
+void HallReverb::updateDerivedParams() {
+  wetHpf_.setCoeffs(FxDsp::makeHighPass(
+      sampleRate_, loCutHz_.load(std::memory_order_relaxed), 0.707f));
 
   const float32_t rt60{decaySec_.load(std::memory_order_relaxed)};
-  // Exact per-line RT60 feedback gain: g_k = 10^(-3 * L_k / (rt60 * fs))
   const float32_t decayScale{-3.0f / (rt60 * sampleRate_)};
-  const float32_t g0{
-      FxDsp::clampf(std::pow(10.0f, decayScale * static_cast<float32_t>(kLen0)),
-                    0.1f, 0.96f)};
-  const float32_t g1{
-      FxDsp::clampf(std::pow(10.0f, decayScale * static_cast<float32_t>(kLen1)),
-                    0.1f, 0.96f)};
-  const float32_t g2{
-      FxDsp::clampf(std::pow(10.0f, decayScale * static_cast<float32_t>(kLen2)),
-                    0.1f, 0.96f)};
-  const float32_t g3{
-      FxDsp::clampf(std::pow(10.0f, decayScale * static_cast<float32_t>(kLen3)),
-                    0.1f, 0.96f)};
+  g0_ = FxDsp::clampf(std::pow(10.0f, decayScale * static_cast<float32_t>(kLen0)),
+                      0.1f, 0.96f);
+  g1_ = FxDsp::clampf(std::pow(10.0f, decayScale * static_cast<float32_t>(kLen1)),
+                      0.1f, 0.96f);
+  g2_ = FxDsp::clampf(std::pow(10.0f, decayScale * static_cast<float32_t>(kLen2)),
+                      0.1f, 0.96f);
+  g3_ = FxDsp::clampf(std::pow(10.0f, decayScale * static_cast<float32_t>(kLen3)),
+                      0.1f, 0.96f);
 
   const float32_t dampHz{dampHz_.load(std::memory_order_relaxed)};
-  const float32_t lpCoeff{
-      FxDsp::clampf(1.0f - std::exp(-FxDsp::TwoPi * dampHz / sampleRate_),
-                    0.04f, 0.99f)};
+  lpCoeff_ = FxDsp::clampf(1.0f - std::exp(-FxDsp::TwoPi * dampHz / sampleRate_),
+                           0.04f, 0.99f);
 
-  uint32_t preDelaySamples{static_cast<uint32_t>(
+  uint32_t preSamples{static_cast<uint32_t>(
       preDelayMs_.load(std::memory_order_relaxed) * 0.001f * sampleRate_)};
-  if (preDelaySamples >= kPreDelayMax) {
-    preDelaySamples = kPreDelayMax - 1U;
+  if (preSamples >= kPreDelayMax) {
+    preSamples = kPreDelayMax - 1U;
+  }
+  preDelaySamples_ = preSamples;
+}
+
+FX_HOT_FUNC void HallReverb::process(float32_t *pLeft, float32_t *pRight,
+                                     uint32_t numFrames) {
+  if (needsUpdate_.exchange(false, std::memory_order_acquire)) {
+    updateDerivedParams();
   }
 
+  const float32_t g0{g0_}, g1{g1_}, g2{g2_}, g3{g3_};
+  const float32_t lpCoeff{lpCoeff_};
+  const uint32_t preDelaySamples{preDelaySamples_};
   const float32_t wetMix{mix_.load(std::memory_order_relaxed)};
   const float32_t dryMix{1.0f - 0.5f * wetMix};
+
+  int16_t * __restrict preBuf{preDelayBuf_.data()};
+  float32_t * __restrict l0{line0_.data()};
+  float32_t * __restrict l1{line1_.data()};
+  float32_t * __restrict l2{line2_.data()};
+  float32_t * __restrict l3{line3_.data()};
 
   uint32_t pIdx{preIdx_};
   uint32_t i0{idx0_}, i1{idx1_}, i2{idx2_}, i3{idx3_};
@@ -143,32 +156,31 @@ FX_HOT_FUNC void HallReverb::process(float32_t *pLeft, float32_t *pRight,
     const float32_t dryR{pRight[i]};
     const float32_t mono{0.5f * (dryL + dryR)};
 
-    // High-pass reverb send so low bass fundamentals stay clean and tight
     const float32_t hpIn{wetHpf_.processLeft(mono)};
 
-    // Pre-delay line
-    preDelayBuf_[pIdx] = FxDsp::floatToQ14(hpIn);
-    const uint32_t preReadIdx{
-        (pIdx + kPreDelayMax - preDelaySamples) % kPreDelayMax};
-    const float32_t send{(preDelaySamples == 0U)
-                             ? hpIn
-                             : FxDsp::q14ToFloat(preDelayBuf_[preReadIdx])};
-    if (++pIdx >= kPreDelayMax) {
-      pIdx = 0U;
+    float32_t send{hpIn};
+    if (preDelaySamples > 0U) {
+      preBuf[pIdx] = FxDsp::floatToQ14(hpIn);
+      uint32_t preReadIdx{pIdx + kPreDelayMax - preDelaySamples};
+      if (preReadIdx >= kPreDelayMax) {
+        preReadIdx -= kPreDelayMax;
+      }
+      send = FxDsp::q14ToFloat(preBuf[preReadIdx]);
+      if (++pIdx >= kPreDelayMax) {
+        pIdx = 0U;
+      }
     }
 
-    // Read 4 FDN delay lines and apply per-line high-frequency damping
-    const float32_t r0{line0_[i0]};
-    const float32_t r1{line1_[i1]};
-    const float32_t r2{line2_[i2]};
-    const float32_t r3{line3_[i3]};
+    const float32_t r0{l0[i0]};
+    const float32_t r1{l1[i1]};
+    const float32_t r2{l2[i2]};
+    const float32_t r3{l3[i3]};
 
     d0 += lpCoeff * (r0 - d0);
     d1 += lpCoeff * (r1 - d1);
     d2 += lpCoeff * (r2 - d2);
     d3 += lpCoeff * (r3 - d3);
 
-    // Orthonormal 4x4 Hadamard feedback matrix (energy-preserving)
     const float32_t s01{d0 + d1};
     const float32_t m01{d0 - d1};
     const float32_t s23{d2 + d3};
@@ -180,10 +192,10 @@ FX_HOT_FUNC void HallReverb::process(float32_t *pLeft, float32_t *pRight,
     const float32_t h3{0.5f * (m01 - m23)};
 
     const float32_t inj{send * 0.5f};
-    line0_[i0] = h0 * g0 + inj;
-    line1_[i1] = h1 * g1 - inj;
-    line2_[i2] = h2 * g2 + inj;
-    line3_[i3] = h3 * g3 - inj;
+    l0[i0] = h0 * g0 + inj;
+    l1[i1] = h1 * g1 - inj;
+    l2[i2] = h2 * g2 + inj;
+    l3[i3] = h3 * g3 - inj;
 
     if (++i0 >= kLen0) {
       i0 = 0U;
@@ -198,7 +210,6 @@ FX_HOT_FUNC void HallReverb::process(float32_t *pLeft, float32_t *pRight,
       i3 = 0U;
     }
 
-    // Decorrelated stereo output taps
     const float32_t wetL{0.5f * (r0 + r2)};
     const float32_t wetR{0.5f * (r1 - r3)};
 
@@ -206,6 +217,7 @@ FX_HOT_FUNC void HallReverb::process(float32_t *pLeft, float32_t *pRight,
     pRight[i] = dryR * dryMix + wetR * wetMix;
   }
 
+  wetHpf_.flushStates();
   preIdx_ = pIdx;
   idx0_ = i0;
   idx1_ = i1;

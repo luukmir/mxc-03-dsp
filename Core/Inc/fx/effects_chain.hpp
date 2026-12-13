@@ -1,6 +1,7 @@
 /**
  * @file effects_chain.hpp
- * @brief Dynamic 5-slot effect chain and 15-effect catalog with thread-safe API.
+ * @brief Dynamic 5-slot effect chain, 15-effect catalog, and real-time DSP
+ *        resource management (budget guard + DWT overload auto-shedding).
  */
 
 #pragma once
@@ -34,6 +35,18 @@ namespace FX {
 /** @brief Maximum number of effect slots in the active processing chain. */
 constexpr size_t MaxChainCount{5U};
 
+/** @brief Maximum combined DSP budget units allowed across active effects (out of 100). */
+constexpr uint8_t MaxDspBudgetUnits{80U};
+
+/** @brief Measured audio ISR load ceiling above which enabling more FX is blocked. */
+constexpr uint8_t MaxMeasuredLoadForEnablePct{72U};
+
+/** @brief Sustained measured audio ISR load threshold that triggers auto-shedding. */
+constexpr uint8_t AutoShedLoadThresholdPct{82U};
+
+/** @brief Consecutive 1 ms overload blocks required before auto-shedding triggers. */
+constexpr uint32_t AutoShedHoldBlocks{50U};
+
 /** @brief Unique identifier for every effect in the built-in catalog. */
 enum class EffectId : uint8_t {
   None = 0U,
@@ -63,6 +76,21 @@ enum class EffectId : uint8_t {
 
 /** @brief Total entries in the catalog (including None = empty slot). */
 constexpr size_t CatalogCount{static_cast<size_t>(EffectId::Count)};
+
+/** @brief Live DSP resource telemetry (watchable in STM32CubeIDE Live Expressions). */
+struct DspStats {
+  volatile uint32_t audioBlockCycles{0U}; ///< Last 1 ms AudioPipeline block cycles
+  volatile uint32_t fxChainCycles{0U};    ///< Last 1 ms FX::processChain cycles
+  volatile uint32_t budgetCycles{550000U};///< 1 ms CPU cycle budget
+  volatile uint8_t audioLoadPct{0U};      ///< Smoothed measured audio CPU load (%)
+  volatile uint8_t peakLoadPct{0U};       ///< Decaying peak audio CPU load (%)
+  volatile uint8_t budgetUsedUnits{0U};   ///< Active effects static budget sum (0..100)
+  volatile uint32_t autoShedCount{0U};    ///< Count of overload auto-bypasses
+  volatile uint32_t deniedEnableCount{0U};///< Count of ON attempts blocked by DSP limit
+};
+
+/** @brief Global DSP telemetry instance. */
+extern DspStats gDspStats;
 
 // ========================================================================
 // Effect Instances (Catalog)
@@ -94,9 +122,37 @@ void initializeChain();
 /** @brief Process the active 5-slot chain in-place (called from audio ISR). */
 void processChain(float32_t *pLeft, float32_t *pRight, uint32_t numFrames);
 
-void toggleBypass(size_t index);
-void setBypass(size_t index, bool bypass);
+/**
+ * @brief Toggle bypass state of slot @p index.
+ * @return True if the requested state change was applied; false if activating
+ *         was denied by the DSP resource budget guard.
+ */
+bool toggleBypass(size_t index);
+
+/**
+ * @brief Set bypass state of slot @p index.
+ * @return True if applied; false if activating (@p bypass == false) was
+ *         denied by the DSP resource budget guard.
+ */
+bool setBypass(size_t index, bool bypass);
+
 bool isBypassedEffect(size_t index);
+
+/** @brief Return true if slot @p index can safely be enabled within the DSP budget. */
+bool canEnableEffect(size_t index);
+
+/** @brief Sum of dspCostUnits() across all currently active (non-bypassed) slots. */
+uint8_t activeBudgetUnits();
+
+/** @brief Record 1 ms audio ISR cycle counts & trigger overload auto-shedding if needed. */
+void recordAudioBlockCycles(uint32_t audioCycles, uint32_t fxCycles,
+                            uint32_t budgetCycles);
+
+/** @brief Consume one-shot DSP limit/auto-shed notice flag for UI toast display. */
+bool consumeOverloadNotice();
+
+/** @brief Reset DSP load telemetry counters (for init / unit tests). */
+void resetDspStats();
 
 /** @brief Get the EffectId currently assigned to slot @p index. */
 EffectId getSlotEffectId(size_t index);

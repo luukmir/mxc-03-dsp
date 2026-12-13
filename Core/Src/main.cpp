@@ -146,7 +146,21 @@ int main(void)
   HAL_Init();
 
   /* USER CODE BEGIN Init */
+  // Enable 32 KB L1 Instruction Cache (safe with all DMA, huge Flash speedup).
+  SCB_EnableICache();
 
+  // Enable Cortex-M7 FPU Flush-to-Zero (FZ) and Default-NaN (DN) in FPDSCR
+  // (automatically inherited by every audio/USB ISR) and active FPSCR so
+  // decaying reverb/delay/filter tails never stall on subnormal floats.
+  constexpr uint32_t kFpuFzDnMask{FPU_FPDSCR_FZ_Msk | FPU_FPDSCR_DN_Msk};
+  FPU->FPDSCR |= kFpuFzDnMask;
+  __set_FPSCR(__get_FPSCR() | kFpuFzDnMask);
+
+  // Enable DWT cycle counter for real-time 1 ms audio DSP load metering.
+  CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
+  DWT->LAR = 0xC5ACCE55UL;
+  DWT->CYCCNT = 0U;
+  DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
   /* USER CODE END Init */
 
   /* Configure the system clock */

@@ -25,6 +25,7 @@ public:
   void setParam(size_t index, float32_t value) override;
   void resetDefaults() override;
   void resetState() override;
+  uint8_t dspCostUnits() const override { return 10U; }
 
 private:
   void updateFilters();

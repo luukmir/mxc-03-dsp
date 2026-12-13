@@ -12,17 +12,21 @@
 #include <cstdint>
 
 // Keep 1 ms audio-ISR hot paths fast even under STM32CubeIDE -O0 Debug builds.
+// FX_HOT_INLINE forces inlining into FX_HOT_FUNC callers so -O0 never emits
+// out-of-line function calls per sample.
 #if defined(__arm__) && defined(__GNUC__) && !defined(__clang__)
 #define FX_HOT_FUNC __attribute__((optimize("O2")))
+#define FX_HOT_INLINE __attribute__((always_inline, optimize("O2"))) inline
 #else
 #define FX_HOT_FUNC
+#define FX_HOT_INLINE inline
 #endif
 
 namespace FxDsp {
 
 constexpr float32_t TwoPi{2.0f * Audio::Math::Pi};
 
-inline float32_t clampf(float32_t v, float32_t lo, float32_t hi) {
+FX_HOT_INLINE float32_t clampf(float32_t v, float32_t lo, float32_t hi) {
   if (v < lo) {
     return lo;
   }
@@ -32,7 +36,7 @@ inline float32_t clampf(float32_t v, float32_t lo, float32_t hi) {
   return (v == v) ? v : lo;
 }
 
-inline float32_t flushDenormal(float32_t x) {
+FX_HOT_INLINE float32_t flushDenormal(float32_t x) {
   return (std::fabs(x) < 1.0e-20f) ? 0.0f : x;
 }
 
@@ -54,7 +58,7 @@ inline float32_t timeMsToCoeff(float32_t timeMs, float32_t sampleRate) {
 }
 
 /** @brief Fast rational tanh approximation (smooth, monotonic, |err| < 0.004). */
-inline FX_HOT_FUNC float32_t fastTanh(float32_t x) {
+FX_HOT_INLINE float32_t fastTanh(float32_t x) {
   if (x > 3.0f) {
     return 1.0f;
   }
@@ -66,28 +70,29 @@ inline FX_HOT_FUNC float32_t fastTanh(float32_t x) {
 }
 
 /**
- * @brief Fast sine approximation for normalized phase in [0, 1).
- *        Parabolic + precision refinement (max error ~0.001, branch-light).
+ * @brief Fast sine approximation for normalized phase in [0, 2).
+ *        Parabolic + precision refinement (max error ~0.001, zero libm calls).
  */
-inline FX_HOT_FUNC float32_t fastSinTurns(float32_t phase01) {
-  // Wrap to [0, 1)
-  float32_t p{phase01 - std::floor(phase01)};
-  // Map [0, 1) -> [-1, 1)
-  float32_t x{p * 2.0f - 1.0f};
-  // Base parabola: -4 * x * (1 - |x|) approximates sin(2*pi*p)
+FX_HOT_INLINE float32_t fastSinTurns(float32_t phase01) {
+  float32_t p{phase01};
+  if (p >= 1.0f) {
+    p -= static_cast<float32_t>(static_cast<int32_t>(p));
+  } else if (p < 0.0f) {
+    p -= static_cast<float32_t>(static_cast<int32_t>(p) - 1);
+  }
+  const float32_t x{p * 2.0f - 1.0f};
   const float32_t y{-4.0f * x * (1.0f - std::fabs(x))};
-  // Refinement for <0.1% THD
   return 0.225f * (y * std::fabs(y) - y) + y;
 }
 
 /** @brief Convert float [-2.0, +2.0) to Q1.14 signed 16-bit storage (+6 dB headroom). */
-inline FX_HOT_FUNC int16_t floatToQ14(float32_t x) {
+FX_HOT_INLINE int16_t floatToQ14(float32_t x) {
   const float32_t clamped{clampf(x, -1.9999f, 1.9999f)};
   return static_cast<int16_t>(clamped * 16384.0f);
 }
 
 /** @brief Convert Q1.14 signed 16-bit storage back to float [-2.0, +2.0). */
-inline FX_HOT_FUNC float32_t q14ToFloat(int16_t v) {
+FX_HOT_INLINE float32_t q14ToFloat(int16_t v) {
   return static_cast<float32_t>(v) * (1.0f / 16384.0f);
 }
 
@@ -112,22 +117,30 @@ public:
     z2R_ = 0.0f;
   }
 
-  inline FX_HOT_FUNC float32_t processLeft(float32_t x) {
+  FX_HOT_INLINE void flushStates() {
+    z1L_ = flushDenormal(z1L_);
+    z2L_ = flushDenormal(z2L_);
+    z1R_ = flushDenormal(z1R_);
+    z2R_ = flushDenormal(z2R_);
+  }
+
+  FX_HOT_INLINE float32_t processLeft(float32_t x) {
     const float32_t y{c_.b0 * x + z1L_};
-    z1L_ = flushDenormal(c_.b1 * x - c_.a1 * y + z2L_);
-    z2L_ = flushDenormal(c_.b2 * x - c_.a2 * y);
+    z1L_ = c_.b1 * x - c_.a1 * y + z2L_;
+    z2L_ = c_.b2 * x - c_.a2 * y;
     return y;
   }
 
-  inline FX_HOT_FUNC float32_t processRight(float32_t x) {
+  FX_HOT_INLINE float32_t processRight(float32_t x) {
     const float32_t y{c_.b0 * x + z1R_};
-    z1R_ = flushDenormal(c_.b1 * x - c_.a1 * y + z2R_);
-    z2R_ = flushDenormal(c_.b2 * x - c_.a2 * y);
+    z1R_ = c_.b1 * x - c_.a1 * y + z2R_;
+    z2R_ = c_.b2 * x - c_.a2 * y;
     return y;
   }
 
-  inline FX_HOT_FUNC void processBlock(float32_t *pLeft, float32_t *pRight,
-                                       uint32_t numFrames) {
+  FX_HOT_INLINE void processBlock(float32_t * __restrict pLeft,
+                                  float32_t * __restrict pRight,
+                                  uint32_t numFrames) {
     const float32_t b0{c_.b0};
     const float32_t b1{c_.b1};
     const float32_t b2{c_.b2};

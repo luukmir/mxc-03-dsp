@@ -9,7 +9,11 @@
 #include "audio/link_sync.hpp"
 #include "audio/pitch_tuner.hpp"
 #include "fx/effects_chain.hpp"
+#include "fx/fx_dsp_utils.hpp"
 #include "usb/usb_audio_app.hpp"
+#if defined(STM32H723xx)
+#include "stm32h7xx.h"
+#endif
 #include <array>
 #include <atomic>
 #include <cmath>
@@ -19,8 +23,8 @@ namespace {
 std::atomic<RecordSource> currentRecordSource{RecordSource::AdcPostFx};
 std::atomic<InputMode> currentInputMode{InputMode::Mono};
 
-void processADCStereoInput(uint32_t start, uint32_t numFrames,
-                           bool tunerMuted) {
+FX_HOT_FUNC void processADCStereoInput(uint32_t start, uint32_t numFrames,
+                                       bool tunerMuted) {
   const float32_t gain{tunerMuted ? 0.0f : Mixer::param.gainADCLeft};
   float32_t peak{0.0f};
   for (uint32_t i = start, j = 0U; j < numFrames; ++j, i += 2U) {
@@ -45,8 +49,9 @@ void processADCStereoInput(uint32_t start, uint32_t numFrames,
   AudioMeter::submitBlockPeak(AudioMeter::Channel::AdcL, peak);
 }
 
-void processADCMonoLeftChannelInput(uint32_t start, uint32_t numFrames,
-                                    bool tunerMuted) {
+FX_HOT_FUNC void processADCMonoLeftChannelInput(uint32_t start,
+                                                uint32_t numFrames,
+                                                bool tunerMuted) {
   const float32_t gain{tunerMuted ? 0.0f : Mixer::param.gainADCLeft};
   float32_t peak{0.0f};
   for (uint32_t i = start, j = 0U; j < numFrames; ++j, i += 2U) {
@@ -65,8 +70,9 @@ void processADCMonoLeftChannelInput(uint32_t start, uint32_t numFrames,
   AudioMeter::submitBlockPeak(AudioMeter::Channel::AdcL, peak);
 }
 
-void processADCMonoRightChannelInput(uint32_t start, uint32_t numFrames,
-                                     bool tunerMuted) {
+FX_HOT_FUNC void processADCMonoRightChannelInput(uint32_t start,
+                                                 uint32_t numFrames,
+                                                 bool tunerMuted) {
   const float32_t gain{tunerMuted ? 0.0f : Mixer::param.gainADCRight};
   float32_t peak{0.0f};
   for (uint32_t i = start, j = 0U; j < numFrames; ++j, i += 2U) {
@@ -83,7 +89,7 @@ void processADCMonoRightChannelInput(uint32_t start, uint32_t numFrames,
   AudioMeter::submitBlockPeak(AudioMeter::Channel::AdcR, peak);
 }
 
-void mixMainUSBAudio(uint32_t numFrames) {
+FX_HOT_FUNC void mixMainUSBAudio(uint32_t numFrames) {
   if (!UsbAudio::isSpeakerStreaming()) {
     return;
   }
@@ -120,7 +126,7 @@ void mixMainUSBAudio(uint32_t numFrames) {
   AudioMeter::submitBlockPeak(AudioMeter::Channel::UsbMain, peak);
 }
 
-void mixFrontUSBAudio(uint32_t start, uint32_t numFrames) {
+FX_HOT_FUNC void mixFrontUSBAudio(uint32_t start, uint32_t numFrames) {
   if (!LinkSync::isFrontUsbLocked()) {
     return;
   }
@@ -150,7 +156,7 @@ void mixFrontUSBAudio(uint32_t start, uint32_t numFrames) {
   AudioMeter::submitBlockPeak(AudioMeter::Channel::UsbFront, peak);
 }
 
-void mixRearUSBAudio(uint32_t start, uint32_t numFrames) {
+FX_HOT_FUNC void mixRearUSBAudio(uint32_t start, uint32_t numFrames) {
   if (!LinkSync::isRearUsbLocked()) {
     return;
   }
@@ -179,7 +185,8 @@ void mixRearUSBAudio(uint32_t start, uint32_t numFrames) {
   AudioMeter::submitBlockPeak(AudioMeter::Channel::UsbRear, peak);
 }
 
-void captureMainUSBAudio(uint32_t numFrames, float32_t masterScale) {
+FX_HOT_FUNC void captureMainUSBAudio(uint32_t numFrames,
+                                     float32_t masterScale) {
   if (!UsbAudio::isMicStreaming()) {
     return;
   }
@@ -204,7 +211,7 @@ void captureMainUSBAudio(uint32_t numFrames, float32_t masterScale) {
   mainUSBTxBuffer.write(usbTxTemp.data(), numFrames * 2U);
 }
 
-void processOutput(uint32_t start, uint32_t numFrames) {
+FX_HOT_FUNC void processOutput(uint32_t start, uint32_t numFrames) {
   float32_t peak{0.0f};
   for (uint32_t i = start, j = 0U; j < numFrames; ++j, i += 2U) {
     const float32_t rawLeft{Mixer::chLeft[j] * Mixer::param.gainMaster};
@@ -227,7 +234,10 @@ void processOutput(uint32_t start, uint32_t numFrames) {
   AudioMeter::submitBlockPeak(AudioMeter::Channel::Master, peak);
 }
 
-void processBlock(uint32_t start, uint32_t end) {
+FX_HOT_FUNC void processBlock(uint32_t start, uint32_t end) {
+#if defined(STM32H723xx)
+  const uint32_t blockStartCycles{DWT->CYCCNT};
+#endif
   const uint32_t numSamples{end - start};
   const uint32_t numFrames{numSamples / 2U};
   const RecordSource recSrc{
@@ -242,7 +252,13 @@ void processBlock(uint32_t start, uint32_t end) {
     processADCMonoLeftChannelInput(start, numFrames, tunerMuted);
     processADCMonoRightChannelInput(start, numFrames, tunerMuted);
   }
+#if defined(STM32H723xx)
+  const uint32_t fxStartCycles{DWT->CYCCNT};
+#endif
   FX::processChain(Mixer::chLeft.data(), Mixer::chRight.data(), numFrames);
+#if defined(STM32H723xx)
+  const uint32_t fxElapsedCycles{DWT->CYCCNT - fxStartCycles};
+#endif
   if (recSrc == RecordSource::AdcPostFx) {
     captureMainUSBAudio(numFrames, 1.0f);
   }
@@ -253,6 +269,11 @@ void processBlock(uint32_t start, uint32_t end) {
     captureMainUSBAudio(numFrames, Mixer::param.gainMaster);
   }
   processOutput(start, numFrames);
+#if defined(STM32H723xx)
+  const uint32_t totalCycles{DWT->CYCCNT - blockStartCycles};
+  FX::recordAudioBlockCycles(totalCycles, fxElapsedCycles,
+                             SystemCoreClock / 1000U);
+#endif
 }
 } // namespace
 

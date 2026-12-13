@@ -1,13 +1,16 @@
 /**
  * @file noise_gate.cpp
- * @brief Hysteresis noise gate implementation.
+ * @brief Hysteresis noise gate implementation (zero-call steady-state ISR).
  */
 
 #include "fx/noise_gate.hpp"
 #include <cmath>
 
 NoiseGate::NoiseGate(float32_t sampleRate) : sampleRate_(sampleRate) {
+  detRel_ = FxDsp::timeMsToCoeff(15.0f, sampleRate_);
   resetDefaults();
+  updateDerivedParams();
+  needsUpdate_.store(false, std::memory_order_relaxed);
   resetState();
 }
 
@@ -50,22 +53,27 @@ void NoiseGate::setParam(size_t index, float32_t value) {
   case 0U:
     thresholdDb_.store(FxDsp::clampf(value, -80.0f, -20.0f),
                        std::memory_order_relaxed);
+    needsUpdate_.store(true, std::memory_order_release);
     break;
   case 1U:
     rangeDb_.store(FxDsp::clampf(value, -80.0f, 0.0f),
                    std::memory_order_relaxed);
+    needsUpdate_.store(true, std::memory_order_release);
     break;
   case 2U:
     attackMs_.store(FxDsp::clampf(value, 1.0f, 50.0f),
                     std::memory_order_relaxed);
+    needsUpdate_.store(true, std::memory_order_release);
     break;
   case 3U:
     holdMs_.store(FxDsp::clampf(value, 0.0f, 250.0f),
                   std::memory_order_relaxed);
+    needsUpdate_.store(true, std::memory_order_release);
     break;
   case 4U:
     releaseMs_.store(FxDsp::clampf(value, 20.0f, 500.0f),
                      std::memory_order_relaxed);
+    needsUpdate_.store(true, std::memory_order_release);
     break;
   default:
     break;
@@ -88,22 +96,32 @@ void NoiseGate::resetState() {
   gateOpen_.store(1.0f, std::memory_order_relaxed);
 }
 
+void NoiseGate::updateDerivedParams() {
+  const float32_t threshDb{thresholdDb_.load(std::memory_order_relaxed)};
+  openThresh_ = FxDsp::dbToLinear(threshDb);
+  closeThresh_ = FxDsp::dbToLinear(threshDb - kHysteresisDb);
+  floorGain_ = FxDsp::dbToLinear(rangeDb_.load(std::memory_order_relaxed));
+  attCoeff_ = FxDsp::timeMsToCoeff(attackMs_.load(std::memory_order_relaxed),
+                                   sampleRate_);
+  relCoeff_ = FxDsp::timeMsToCoeff(releaseMs_.load(std::memory_order_relaxed),
+                                   sampleRate_);
+  holdSamples_ = static_cast<uint32_t>(
+      holdMs_.load(std::memory_order_relaxed) * 0.001f * sampleRate_);
+}
+
 FX_HOT_FUNC void NoiseGate::process(float32_t *pLeft, float32_t *pRight,
                                     uint32_t numFrames) {
-  const float32_t threshDb{thresholdDb_.load(std::memory_order_relaxed)};
-  const float32_t openThresh{FxDsp::dbToLinear(threshDb)};
-  const float32_t closeThresh{FxDsp::dbToLinear(threshDb - kHysteresisDb)};
-  const float32_t floorGain{
-      FxDsp::dbToLinear(rangeDb_.load(std::memory_order_relaxed))};
-  const float32_t attCoeff{FxDsp::timeMsToCoeff(
-      attackMs_.load(std::memory_order_relaxed), sampleRate_)};
-  const float32_t relCoeff{FxDsp::timeMsToCoeff(
-      releaseMs_.load(std::memory_order_relaxed), sampleRate_)};
-  const uint32_t holdSamples{static_cast<uint32_t>(
-      holdMs_.load(std::memory_order_relaxed) * 0.001f * sampleRate_)};
+  if (needsUpdate_.exchange(false, std::memory_order_acquire)) {
+    updateDerivedParams();
+  }
 
-  // Fast peak detector (~0.5 ms attack, ~15 ms release) to ride bass cycles.
-  const float32_t detRel{FxDsp::timeMsToCoeff(15.0f, sampleRate_)};
+  const float32_t openThresh{openThresh_};
+  const float32_t closeThresh{closeThresh_};
+  const float32_t floorGain{floorGain_};
+  const float32_t attCoeff{attCoeff_};
+  const float32_t relCoeff{relCoeff_};
+  const float32_t detRel{detRel_};
+  const uint32_t holdSamples{holdSamples_};
 
   float32_t env{envPeak_};
   float32_t gain{currentGain_};

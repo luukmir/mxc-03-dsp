@@ -30,9 +30,12 @@ public:
   float32_t getMeterValue() const override {
     return gainReductionDb_.load(std::memory_order_relaxed);
   }
+  uint8_t dspCostUnits() const override { return 14U; }
 
 private:
   static constexpr float32_t kKneeWidthDb{6.0f};
+
+  void updateDerivedParams();
 
   float32_t sampleRate_;
   std::atomic<float32_t> thresholdDb_{-18.0f};
@@ -41,7 +44,16 @@ private:
   std::atomic<float32_t> releaseMs_{120.0f};
   std::atomic<float32_t> makeupDb_{4.0f};
   std::atomic<float32_t> mix_{1.0f};
+  std::atomic<bool> needsUpdate_{true};
   std::atomic<float32_t> gainReductionDb_{0.0f};
+
+  // Cached coefficients (zero expf in steady-state ISR)
+  float32_t attCoeff_{0.002f};
+  float32_t relCoeff_{0.0002f};
+  float32_t blockAtt_{0.1f};
+  float32_t blockRel_{0.01f};
+  float32_t makeupLin_{1.58f};
+  float32_t kneeEntryLin_{0.09f};
 
   float32_t envLin_{0.0f};
   float32_t smoothedGain_{1.0f};

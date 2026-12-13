@@ -70,6 +70,7 @@ public:
     stateTrebleL_.fill(0.0f);
     stateTrebleR_.fill(0.0f);
   }
+  uint8_t dspCostUnits() const override { return 8U; }
 
 private:
   struct EffectorSpecs {

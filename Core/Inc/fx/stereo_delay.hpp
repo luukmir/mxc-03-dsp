@@ -26,12 +26,13 @@ public:
   void setParam(size_t index, float32_t value) override;
   void resetDefaults() override;
   void resetState() override;
+  uint8_t dspCostUnits() const override { return 24U; }
 
 private:
   static constexpr uint32_t kBufSize{32768U}; // 682.6 ms @ 48 kHz (64 KB Q1.14)
   static constexpr uint32_t kBufMask{kBufSize - 1U};
 
-  inline FX_HOT_FUNC float32_t readFrac(float32_t delaySamples) const;
+  void updateDerivedParams();
 
   float32_t sampleRate_;
   std::atomic<float32_t> timeMs_{320.0f};
@@ -39,6 +40,11 @@ private:
   std::atomic<float32_t> toneHz_{3600.0f};
   std::atomic<float32_t> pingPong_{0.5f};
   std::atomic<float32_t> mix_{0.35f};
+  std::atomic<bool> needsUpdate_{true};
+
+  float32_t targetDelaySamples_{15360.0f};
+  float32_t lpCoeff_{0.38f};
+  float32_t slewCoeff_{0.0007f};
 
   std::array<int16_t, kBufSize> delayBuf_{};
   uint32_t writeIdx_{0U};

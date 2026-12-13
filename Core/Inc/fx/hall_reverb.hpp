@@ -26,6 +26,7 @@ public:
   void setParam(size_t index, float32_t value) override;
   void resetDefaults() override;
   void resetState() override;
+  uint8_t dspCostUnits() const override { return 28U; }
 
 private:
   // Mutually prime FDN delay line lengths (~31..64 ms @ 48 kHz, ~36 KB float)
@@ -35,13 +36,20 @@ private:
   static constexpr uint32_t kLen3{3079U};
   static constexpr uint32_t kPreDelayMax{2400U}; // 50 ms @ 48 kHz (4.8 KB Q1.14)
 
+  void updateDerivedParams();
+
   float32_t sampleRate_;
   std::atomic<float32_t> decaySec_{2.0f};
   std::atomic<float32_t> dampHz_{4500.0f};
   std::atomic<float32_t> loCutHz_{160.0f};
   std::atomic<float32_t> preDelayMs_{15.0f};
   std::atomic<float32_t> mix_{0.3f};
-  std::atomic<bool> needsLoCutUpdate_{true};
+  std::atomic<bool> needsUpdate_{true};
+
+  // Cached per-parameter coefficients (zero powf/expf/sinf/cosf in steady-state ISR)
+  float32_t g0_{0.85f}, g1_{0.81f}, g2_{0.77f}, g3_{0.73f};
+  float32_t lpCoeff_{0.45f};
+  uint32_t preDelaySamples_{720U};
 
   FxDsp::BiquadStereo wetHpf_;
 

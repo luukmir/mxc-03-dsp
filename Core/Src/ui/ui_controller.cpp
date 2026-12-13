@@ -139,6 +139,7 @@ struct ControllerState {
   int selectedFxSlot{0}; // 0..FX::MaxChainCount-1
   int selectedFxRow{0};  // 0 = TYPE, 1 = STATE toggle, 2.. = parameters
   int fxScrollTop{0};
+  uint32_t dspLimitToastUntilMs{0U};
 
   // SYS state
   SysSubMode sysMode{SysSubMode::SelectItem};
@@ -150,6 +151,7 @@ struct ControllerState {
   // Timing & dirty-tracking for idle-free rendering on static screens
   uint32_t lastTickMs{0U};
   uint32_t lastRenderMs{0U};
+  uint8_t prevCpuLoadPct{0U};
   bool prevAnyClipping{false};
   bool prevMicStreaming{false};
   bool prevToastActive{false};
@@ -348,8 +350,11 @@ void handleFxEvent(Event ev, int8_t accelStep) {
       if (uiState.selectedFxRow == 0) {
         uiState.fxMode = FxSubMode::EditType;
       } else if (uiState.selectedFxRow == 1 && fx != nullptr) {
-        FX::toggleBypass(slotIdx);
-        SettingsStorage::markDirty(uiState.lastTickMs);
+        if (FX::toggleBypass(slotIdx)) {
+          SettingsStorage::markDirty(uiState.lastTickMs);
+        } else {
+          uiState.dspLimitToastUntilMs = uiState.lastTickMs + SysStatusToastMs;
+        }
       } else if (fx != nullptr) {
         uiState.fxMode = FxSubMode::EditParam;
       }
@@ -586,6 +591,12 @@ void renderHeader() {
                   static_cast<unsigned>(PitchTuner::getReferenceA4Hz()));
     badgeBg = Color::Accent;
     badgeFg = Color::Bg;
+  } else if (uiState.dspLimitToastUntilMs != 0U &&
+             static_cast<int32_t>(uiState.dspLimitToastUntilMs -
+                                  uiState.lastTickMs) > 0) {
+    std::snprintf(badge, sizeof(badge), "DSP LIMIT");
+    badgeBg = Color::Red;
+    badgeFg = Color::White;
   } else if (AudioMeter::isAnyClipping()) {
     std::snprintf(badge, sizeof(badge), "CLIP");
     badgeBg = Color::Red;
@@ -594,6 +605,15 @@ void renderHeader() {
     std::snprintf(badge, sizeof(badge), "REC");
     badgeBg = Color::Red;
     badgeFg = Color::White;
+  } else if (uiState.activeTab == Tab::Fx) {
+    const unsigned cpuPct{static_cast<unsigned>(FX::gDspStats.audioLoadPct)};
+    const unsigned budPct{static_cast<unsigned>(FX::gDspStats.budgetUsedUnits)};
+    std::snprintf(badge, sizeof(badge), "CPU %u%% (%u/%u)", cpuPct, budPct,
+                  static_cast<unsigned>(FX::MaxDspBudgetUnits));
+    badgeFg = (cpuPct >= 70U || budPct >= FX::MaxDspBudgetUnits)
+                  ? Color::Orange
+                  : ((cpuPct >= 45U) ? Color::Yellow : Color::Green);
+    drawPill = false;
   } else {
     const size_t activeFx{FX::activeEffectCount()};
     std::snprintf(badge, sizeof(badge), "Active FX: %u",
@@ -967,6 +987,11 @@ void renderFxParamView() {
         Display::fillRoundedRect(228, rowY + 3, 72, 17, 4, Color::Green);
         Display::drawTextCentered(264, centerTextY(rowY + 3, 17, Font::Small),
                                   "ACTIVE", Color::Bg, Font::Small);
+      } else if (!FX::canEnableEffect(slotIdx)) {
+        Display::fillRoundedRect(228, rowY + 3, 72, 17, 4, Color::SurfaceHi);
+        Display::drawRoundedRect(228, rowY + 3, 72, 17, 4, Color::Orange);
+        Display::drawTextCentered(264, centerTextY(rowY + 3, 17, Font::Small),
+                                  "LIMIT", Color::Orange, Font::Small);
       } else {
         Display::fillRoundedRect(228, rowY + 3, 72, 17, 4, Color::Bg);
         Display::drawRoundedRect(228, rowY + 3, 72, 17, 4, Color::Border);
@@ -1309,6 +1334,11 @@ void tick(uint32_t nowMs) {
   PitchTuner::process(nowMs);
   SettingsStorage::pollAutoSave(nowMs);
 
+  if (FX::consumeOverloadNotice()) {
+    uiState.dspLimitToastUntilMs = nowMs + SysStatusToastMs;
+    isRenderNeeded = true;
+  }
+
   const Tab viewTab{uiState.isTabSelect ? uiState.highlightedTab
                                         : uiState.activeTab};
   const bool anyClip{AudioMeter::isAnyClipping()};
@@ -1323,7 +1353,11 @@ void tick(uint32_t nowMs) {
       uiState.flashStatus != SysFlashStatus::None &&
       uiState.flashStatusUntilMs != 0U &&
       static_cast<int32_t>(uiState.flashStatusUntilMs - nowMs) > 0};
-  const bool toastActive{masterToast || tunerToast || flashToast};
+  const bool dspLimitToast{
+      uiState.dspLimitToastUntilMs != 0U &&
+      static_cast<int32_t>(uiState.dspLimitToastUntilMs - nowMs) > 0};
+  const bool toastActive{masterToast || tunerToast || flashToast ||
+                         dspLimitToast};
 
   if (anyClip != uiState.prevAnyClipping ||
       micStream != uiState.prevMicStreaming ||
@@ -1332,6 +1366,16 @@ void tick(uint32_t nowMs) {
     uiState.prevMicStreaming = micStream;
     uiState.prevToastActive = toastActive;
     isRenderNeeded = true;
+  }
+
+  // Gently refresh FX tab header CPU% when load changes (max ~4 Hz).
+  if (viewTab == Tab::Fx && !uiState.isTabSelect &&
+      (nowMs - uiState.lastRenderMs) >= 250U) {
+    const uint8_t curLoad{FX::gDspStats.audioLoadPct};
+    if (curLoad != uiState.prevCpuLoadPct) {
+      uiState.prevCpuLoadPct = curLoad;
+      isRenderNeeded = true;
+    }
   }
 
   // Only MIX (live meters) and TUNE (live pitch needle) require 30 fps ticks.

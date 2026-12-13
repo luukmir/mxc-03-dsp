@@ -7,6 +7,8 @@
 #include <cmath>
 
 SubOctaver::SubOctaver(float32_t sampleRate) : sampleRate_(sampleRate) {
+  envAtt_ = FxDsp::timeMsToCoeff(3.0f, sampleRate_);
+  envRel_ = FxDsp::timeMsToCoeff(35.0f, sampleRate_);
   trackLpf_.setCoeffs(FxDsp::makeLowPass(sampleRate_, 220.0f, 0.707f));
   resetDefaults();
   resetState();
@@ -93,8 +95,8 @@ FX_HOT_FUNC void SubOctaver::process(float32_t *pLeft, float32_t *pRight,
   const float32_t dry{dryLevel_.load(std::memory_order_relaxed)};
   const float32_t oct1{oct1Level_.load(std::memory_order_relaxed)};
   const float32_t oct2{oct2Level_.load(std::memory_order_relaxed)};
-  const float32_t envAtt{FxDsp::timeMsToCoeff(3.0f, sampleRate_)};
-  const float32_t envRel{FxDsp::timeMsToCoeff(35.0f, sampleRate_)};
+  const float32_t envAtt{envAtt_};
+  const float32_t envRel{envRel_};
 
   float32_t env{env_};
   bool high{schmittHigh_};
@@ -135,6 +137,8 @@ FX_HOT_FUNC void SubOctaver::process(float32_t *pLeft, float32_t *pRight,
     pRight[i] = inR * dry + sub;
   }
 
+  trackLpf_.flushStates();
+  subToneLpf_.flushStates();
   env_ = FxDsp::flushDenormal(env);
   schmittHigh_ = high;
   div1Sign_ = d1;

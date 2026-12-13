@@ -75,9 +75,12 @@ public:
   }
   void resetState() override {
     envelope_ = 0.0f;
+    lastCutoff_ = -1.0f;
+    lastResonance_ = -1.0f;
     stateL_.fill(0.0f);
     stateR_.fill(0.0f);
   }
+  uint8_t dspCostUnits() const override { return 12U; }
 
 private:
   static float32_t clampValue(float32_t v, float32_t lo, float32_t hi) {
@@ -93,6 +96,8 @@ private:
   std::atomic<float32_t> makeUpGain_{1.5f};
 
   float32_t envelope_{0.0f};
+  float32_t lastCutoff_{-1.0f};
+  float32_t lastResonance_{-1.0f};
 
   arm_biquad_casd_df1_inst_f32 filterL_, filterR_;
 

@@ -27,10 +27,10 @@ public:
   void setParam(size_t index, float32_t value) override;
   void resetDefaults() override;
   void resetState() override;
+  uint8_t dspCostUnits() const override { return 6U; }
 
 private:
-  static inline FX_HOT_FUNC float32_t shapeWave(float32_t phase01,
-                                                float32_t shape);
+  static FX_HOT_INLINE float32_t shapeWave(float32_t phase01, float32_t shape);
 
   float32_t sampleRate_;
   std::atomic<float32_t> rateHz_{4.0f};

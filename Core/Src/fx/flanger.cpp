@@ -85,16 +85,6 @@ void Flanger::resetState() {
   fbSample_ = 0.0f;
 }
 
-inline FX_HOT_FUNC float32_t Flanger::readFrac(float32_t delaySamples) const {
-  const float32_t clamped{
-      FxDsp::clampf(delaySamples, 1.0f, static_cast<float32_t>(kBufSize - 2U))};
-  const uint32_t iDelay{static_cast<uint32_t>(clamped)};
-  const float32_t frac{clamped - static_cast<float32_t>(iDelay)};
-  const uint32_t idx0{(writeIdx_ - iDelay) & kBufMask};
-  const uint32_t idx1{(idx0 - 1U) & kBufMask};
-  return delayBuf_[idx0] + frac * (delayBuf_[idx1] - delayBuf_[idx0]);
-}
-
 FX_HOT_FUNC void Flanger::process(float32_t *pLeft, float32_t *pRight,
                                   uint32_t numFrames) {
   const float32_t phaseInc{rateHz_.load(std::memory_order_relaxed) /
@@ -108,6 +98,8 @@ FX_HOT_FUNC void Flanger::process(float32_t *pLeft, float32_t *pRight,
   const float32_t sweepMaxMs{depth * 5.0f};
   const float32_t msToSamples{0.001f * sampleRate_};
 
+  float32_t * __restrict buf{delayBuf_.data()};
+  uint32_t wIdx{writeIdx_};
   float32_t phase{lfoPhase_};
   float32_t fbPrev{fbSample_};
 
@@ -116,9 +108,8 @@ FX_HOT_FUNC void Flanger::process(float32_t *pLeft, float32_t *pRight,
     const float32_t dryR{pRight[i]};
     const float32_t mono{0.5f * (dryL + dryR)};
 
-    // Soft-limited feedback prevents runaway resonance at high FDBK
     const float32_t bufIn{FxDsp::fastTanh(mono + fb * fbPrev)};
-    delayBuf_[writeIdx_] = bufIn;
+    buf[wIdx] = bufIn;
 
     const float32_t lfoL{0.5f + 0.5f * FxDsp::fastSinTurns(phase)};
     const float32_t lfoR{0.5f + 0.5f * FxDsp::fastSinTurns(phase + 0.125f)};
@@ -126,11 +117,20 @@ FX_HOT_FUNC void Flanger::process(float32_t *pLeft, float32_t *pRight,
     const float32_t dL{(manualMs + lfoL * sweepMaxMs) * msToSamples};
     const float32_t dR{(manualMs + lfoR * sweepMaxMs) * msToSamples};
 
-    const float32_t wetL{readFrac(dL)};
-    const float32_t wetR{readFrac(dR)};
+    const uint32_t iL{static_cast<uint32_t>(dL)};
+    const float32_t fL{dL - static_cast<float32_t>(iL)};
+    const uint32_t l0{(wIdx - iL) & kBufMask};
+    const uint32_t l1{(l0 - 1U) & kBufMask};
+    const float32_t wetL{buf[l0] + fL * (buf[l1] - buf[l0])};
+
+    const uint32_t iR{static_cast<uint32_t>(dR)};
+    const float32_t fR{dR - static_cast<float32_t>(iR)};
+    const uint32_t r0{(wIdx - iR) & kBufMask};
+    const uint32_t r1{(r0 - 1U) & kBufMask};
+    const float32_t wetR{buf[r0] + fR * (buf[r1] - buf[r0])};
     fbPrev = 0.5f * (wetL + wetR);
 
-    writeIdx_ = (writeIdx_ + 1U) & kBufMask;
+    wIdx = (wIdx + 1U) & kBufMask;
     phase += phaseInc;
     if (phase >= 1.0f) {
       phase -= 1.0f;
@@ -140,6 +140,7 @@ FX_HOT_FUNC void Flanger::process(float32_t *pLeft, float32_t *pRight,
     pRight[i] = dryR * dryMix + wetR * wetMix;
   }
 
+  writeIdx_ = wIdx;
   lfoPhase_ = phase;
   fbSample_ = FxDsp::flushDenormal(fbPrev);
 }

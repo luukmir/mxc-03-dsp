@@ -78,17 +78,6 @@ void StereoChorus::resetState() {
   lfoPhase_ = 0.0f;
 }
 
-inline FX_HOT_FUNC float32_t
-StereoChorus::readFrac(float32_t delaySamples) const {
-  const float32_t clamped{
-      FxDsp::clampf(delaySamples, 1.0f, static_cast<float32_t>(kBufSize - 2U))};
-  const uint32_t iDelay{static_cast<uint32_t>(clamped)};
-  const float32_t frac{clamped - static_cast<float32_t>(iDelay)};
-  const uint32_t idx0{(writeIdx_ - iDelay) & kBufMask};
-  const uint32_t idx1{(idx0 - 1U) & kBufMask};
-  return delayBuf_[idx0] + frac * (delayBuf_[idx1] - delayBuf_[idx0]);
-}
-
 FX_HOT_FUNC void StereoChorus::process(float32_t *pLeft, float32_t *pRight,
                                        uint32_t numFrames) {
   if (needsHpfUpdate_.exchange(false, std::memory_order_acquire)) {
@@ -104,6 +93,8 @@ FX_HOT_FUNC void StereoChorus::process(float32_t *pLeft, float32_t *pRight,
   const float32_t wetMix{mix_.load(std::memory_order_relaxed)};
   const float32_t dryMix{1.0f - 0.5f * wetMix};
 
+  float32_t * __restrict buf{delayBuf_.data()};
+  uint32_t wIdx{writeIdx_};
   float32_t phase{lfoPhase_};
 
   for (uint32_t i = 0U; i < numFrames; ++i) {
@@ -111,16 +102,27 @@ FX_HOT_FUNC void StereoChorus::process(float32_t *pLeft, float32_t *pRight,
     const float32_t dryR{pRight[i]};
     const float32_t mono{0.5f * (dryL + dryR)};
 
-    // Keep deep bass mono-coherent by high-passing only the modulated path
     const float32_t wetIn{wetHpf_.processLeft(mono)};
-    delayBuf_[writeIdx_] = wetIn;
+    buf[wIdx] = wetIn;
 
-    const float32_t lfoL{FxDsp::fastSinTurns(phase)};
-    const float32_t lfoR{FxDsp::fastSinTurns(phase + 0.25f)};
-    const float32_t wetL{readFrac(baseDelaySamples + lfoL * modSpanSamples)};
-    const float32_t wetR{readFrac(baseDelaySamples + lfoR * modSpanSamples)};
+    const float32_t dL{baseDelaySamples +
+                       FxDsp::fastSinTurns(phase) * modSpanSamples};
+    const float32_t dR{baseDelaySamples +
+                       FxDsp::fastSinTurns(phase + 0.25f) * modSpanSamples};
 
-    writeIdx_ = (writeIdx_ + 1U) & kBufMask;
+    const uint32_t iL{static_cast<uint32_t>(dL)};
+    const float32_t fL{dL - static_cast<float32_t>(iL)};
+    const uint32_t l0{(wIdx - iL) & kBufMask};
+    const uint32_t l1{(l0 - 1U) & kBufMask};
+    const float32_t wetL{buf[l0] + fL * (buf[l1] - buf[l0])};
+
+    const uint32_t iR{static_cast<uint32_t>(dR)};
+    const float32_t fR{dR - static_cast<float32_t>(iR)};
+    const uint32_t r0{(wIdx - iR) & kBufMask};
+    const uint32_t r1{(r0 - 1U) & kBufMask};
+    const float32_t wetR{buf[r0] + fR * (buf[r1] - buf[r0])};
+
+    wIdx = (wIdx + 1U) & kBufMask;
     phase += phaseInc;
     if (phase >= 1.0f) {
       phase -= 1.0f;
@@ -130,5 +132,7 @@ FX_HOT_FUNC void StereoChorus::process(float32_t *pLeft, float32_t *pRight,
     pRight[i] = dryR * dryMix + wetR * wetMix;
   }
 
+  wetHpf_.flushStates();
+  writeIdx_ = wIdx;
   lfoPhase_ = phase;
 }

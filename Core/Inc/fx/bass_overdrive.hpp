@@ -25,9 +25,10 @@ public:
   void setParam(size_t index, float32_t value) override;
   void resetDefaults() override;
   void resetState() override;
+  uint8_t dspCostUnits() const override { return 16U; }
 
 private:
-  static inline FX_HOT_FUNC float32_t shapeSample(float32_t x, float32_t drive);
+  static FX_HOT_INLINE float32_t shapeSample(float32_t x, float32_t drive);
 
   float32_t sampleRate_;
   std::atomic<float32_t> drive_{0.45f};

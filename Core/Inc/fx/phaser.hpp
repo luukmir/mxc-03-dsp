@@ -28,12 +28,13 @@ public:
   void setParam(size_t index, float32_t value) override;
   void resetDefaults() override;
   void resetState() override;
+  uint8_t dspCostUnits() const override { return 12U; }
 
 private:
   static constexpr size_t kStages{4U};
 
-  static inline FX_HOT_FUNC float32_t calcAllpassCoeff(float32_t freqHz,
-                                                       float32_t sampleRate);
+  static FX_HOT_INLINE float32_t calcAllpassCoeff(float32_t freqHz,
+                                                  float32_t sampleRate);
 
   float32_t sampleRate_;
   std::atomic<float32_t> rateHz_{0.5f};

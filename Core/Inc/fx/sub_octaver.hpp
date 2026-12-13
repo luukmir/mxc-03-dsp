@@ -27,9 +27,12 @@ public:
   void setParam(size_t index, float32_t value) override;
   void resetDefaults() override;
   void resetState() override;
+  uint8_t dspCostUnits() const override { return 10U; }
 
 private:
   float32_t sampleRate_;
+  float32_t envAtt_{0.007f};
+  float32_t envRel_{0.0006f};
   std::atomic<float32_t> dryLevel_{1.0f};
   std::atomic<float32_t> oct1Level_{0.6f};
   std::atomic<float32_t> oct2Level_{0.0f};

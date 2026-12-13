@@ -81,7 +81,7 @@ void BassFuzz::resetState() {
   dcOutR_ = 0.0f;
 }
 
-inline FX_HOT_FUNC float32_t BassFuzz::fuzzShape(float32_t x, float32_t gain) {
+FX_HOT_INLINE float32_t BassFuzz::fuzzShape(float32_t x, float32_t gain) {
   // Two-stage asymmetric silicon-style fuzz clipper (zero-offset at x = 0)
   constexpr float32_t kBias1{0.12f};
   constexpr float32_t kBias2{-0.15f};
@@ -137,6 +137,7 @@ FX_HOT_FUNC void BassFuzz::process(float32_t *pLeft, float32_t *pRight,
     pRight[i] = (dryR * dryMix + wetR * wetMix) * level;
   }
 
+  toneLpf_.flushStates();
   prevInL_ = prevL;
   prevInR_ = prevR;
   dcInL_ = FxDsp::flushDenormal(dcInL);

@@ -102,4 +102,10 @@ public:
    *        or gate open ratio [0..1]). Default returns 0.
    */
   virtual float32_t getMeterValue() const { return 0.0f; }
+
+  /**
+   * @brief Estimated relative DSP load units (0..100 budget scale) used by
+   *        the chain's automatic resource guard before activating an effect.
+   */
+  virtual uint8_t dspCostUnits() const { return 10U; }
 };

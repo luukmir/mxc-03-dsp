@@ -83,8 +83,8 @@ void BassOverdrive::resetState() {
   dcOutR_ = 0.0f;
 }
 
-inline FX_HOT_FUNC float32_t BassOverdrive::shapeSample(float32_t x,
-                                                        float32_t drive) {
+FX_HOT_INLINE float32_t BassOverdrive::shapeSample(float32_t x,
+                                                   float32_t drive) {
   // Subtle DC bias creates warm even-order tube harmonics (removed by DC blocker).
   constexpr float32_t kBias{0.18f};
   const float32_t driven{x * drive + kBias};
@@ -143,6 +143,8 @@ FX_HOT_FUNC void BassOverdrive::process(float32_t *pLeft, float32_t *pRight,
     pRight[i] = (dryR * dryMix + wetR * wetMix) * level;
   }
 
+  preHpf_.flushStates();
+  toneLpf_.flushStates();
   prevInL_ = prevL;
   prevInR_ = prevR;
   dcInL_ = FxDsp::flushDenormal(dcInL);

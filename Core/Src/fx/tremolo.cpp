@@ -71,8 +71,7 @@ void Tremolo::resetDefaults() {
 
 void Tremolo::resetState() { lfoPhase_ = 0.0f; }
 
-inline FX_HOT_FUNC float32_t Tremolo::shapeWave(float32_t phase01,
-                                                float32_t shape) {
+FX_HOT_INLINE float32_t Tremolo::shapeWave(float32_t phase01, float32_t shape) {
   // Morph smoothly from sine (shape=0) toward soft-edged square chopper (shape=1)
   const float32_t s{FxDsp::fastSinTurns(phase01)};
   const float32_t steep{1.0f + shape * 7.0f};

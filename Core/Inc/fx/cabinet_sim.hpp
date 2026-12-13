@@ -32,6 +32,7 @@ public:
                                size_t bufSize) const override;
   void resetDefaults() override;
   void resetState() override;
+  uint8_t dspCostUnits() const override { return 22U; }
 
 private:
   void updateVoicing();

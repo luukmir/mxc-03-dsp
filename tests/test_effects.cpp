@@ -364,3 +364,59 @@ TEST_CASE(fx_delay_pingpong_and_reverb_tail) {
   CHECK(lrDiffMax > 0.01f); // Decorrelated stereo taps
   CHECK(lateEnergy < earlyEnergy);
 }
+
+TEST_CASE(fx_dsp_budget_and_auto_shedding) {
+  FX::initializeChain();
+
+  // Assign heavy effects across all 5 slots (28 + 24 + 22 + 16 + 16 = 106 > 80)
+  for (size_t s = 0U; s < FX::MaxChainCount; ++s) {
+    FX::setSlotEffect(s, FX::EffectId::None);
+  }
+  CHECK(FX::setSlotEffect(0U, FX::EffectId::Reverb));     // 28
+  CHECK(FX::setSlotEffect(1U, FX::EffectId::Delay));      // 24
+  CHECK(FX::setSlotEffect(2U, FX::EffectId::CabinetSim)); // 22
+  CHECK(FX::setSlotEffect(3U, FX::EffectId::Overdrive));  // 16
+  CHECK(FX::setSlotEffect(4U, FX::EffectId::Chorus));     // 16
+
+  // First 3 slots sum to 74 <= 80 -> all allowed
+  CHECK(FX::setBypass(0U, false));
+  CHECK(FX::setBypass(1U, false));
+  CHECK(FX::setBypass(2U, false));
+  CHECK(FX::activeBudgetUnits() == 74U);
+
+  // 4th heavy slot (74 + 16 = 90 > 80) must be blocked by DSP budget guard
+  CHECK(!FX::canEnableEffect(3U));
+  CHECK(!FX::toggleBypass(3U));
+  CHECK(FX::isBypassedEffect(3U));
+  CHECK(FX::gDspStats.deniedEnableCount == 1U);
+  CHECK(FX::consumeOverloadNotice());
+
+  // Swapping slot 3 to lightweight Tremolo (6 -> 74 + 6 = 80) is allowed
+  CHECK(FX::setSlotEffect(3U, FX::EffectId::Tremolo));
+  CHECK(FX::canEnableEffect(3U));
+  CHECK(FX::setBypass(3U, false));
+  CHECK(FX::activeBudgetUnits() == 80U);
+  CHECK(FX::activeEffectCount() == 4U);
+
+  // Sustained measured overload (>82% for 50 blocks) auto-sheds the last active slot
+  for (uint32_t b = 0U; b < FX::AutoShedHoldBlocks; ++b) {
+    FX::recordAudioBlockCycles(480000U, 420000U, 550000U); // ~87%
+  }
+  CHECK(FX::gDspStats.autoShedCount == 1U);
+  CHECK(FX::isBypassedEffect(3U));
+  CHECK(FX::activeEffectCount() == 3U);
+  CHECK(FX::consumeOverloadNotice());
+
+  // High measured CPU load (>72%) blocks enabling even if static budget has room
+  CHECK(FX::setBypass(2U, true)); // Static budget drops to 52
+  CHECK(FX::gDspStats.audioLoadPct > FX::MaxMeasuredLoadForEnablePct);
+  CHECK(!FX::canEnableEffect(2U));
+
+  // Once measured load settles back down, enabling works again
+  for (int b = 0; b < 200; ++b) {
+    FX::recordAudioBlockCycles(60000U, 30000U, 550000U); // ~10%
+  }
+  CHECK(FX::gDspStats.audioLoadPct < 20U);
+  CHECK(FX::canEnableEffect(2U));
+  CHECK(FX::setBypass(2U, false));
+}
