@@ -82,9 +82,13 @@ void BassFuzz::resetState() {
 }
 
 inline FX_HOT_FUNC float32_t BassFuzz::fuzzShape(float32_t x, float32_t gain) {
-  // Two-stage asymmetric silicon-style fuzz clipper
-  const float32_t s1{FxDsp::fastTanh(x * gain + 0.12f)};
-  const float32_t s2{FxDsp::fastTanh(s1 * 3.2f - 0.15f)};
+  // Two-stage asymmetric silicon-style fuzz clipper (zero-offset at x = 0)
+  constexpr float32_t kBias1{0.12f};
+  constexpr float32_t kBias2{-0.15f};
+  const float32_t s1{FxDsp::fastTanh(x * gain + kBias1) -
+                     FxDsp::fastTanh(kBias1)};
+  const float32_t s2{FxDsp::fastTanh(s1 * 3.2f + kBias2) -
+                     FxDsp::fastTanh(kBias2)};
   return FxDsp::clampf(s2 * 1.15f, -0.85f, 0.85f);
 }
 
