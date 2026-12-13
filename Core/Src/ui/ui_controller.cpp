@@ -951,11 +951,11 @@ void renderFxChainView() {
 
   char metaStr[24]{};
   if (bypassed && !canEnable) {
-    std::snprintf(metaStr, sizeof(metaStr), "LIMIT  DSP %u",
+    std::snprintf(metaStr, sizeof(metaStr), "LIMIT  COST %u",
                   static_cast<unsigned>(selFx->dspCostUnits()));
     Display::drawTextRight(300, CardY + 7, metaStr, Color::Orange, Font::Small);
   } else {
-    std::snprintf(metaStr, sizeof(metaStr), "%s  DSP %u",
+    std::snprintf(metaStr, sizeof(metaStr), "%s  COST %u",
                   fxCategoryLabel(selFx->category()),
                   static_cast<unsigned>(selFx->dspCostUnits()));
     Display::drawTextRight(300, CardY + 7, metaStr,
