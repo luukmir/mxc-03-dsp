@@ -68,10 +68,10 @@ flowchart LR
         OUT_OLED["1.47 in ST7789 IPS / PC Simulator"]
     end
 
-    IN_ADC -->|"I2S 32bit"| SAI4A --> FX --> MIX
-    IN_MAIN -->|"USB Audio OUT + FB"| USB_RX --> RB_RX --> MIX
-    IN_FRONT -->|"USB Audio + FB"| F4_FRONT -->|"I2S + LinkSync"| SAI1A --> MIX
-    IN_REAR -->|"USB Audio + FB"| F4_REAR -->|"I2S + LinkSync"| SAI1B --> MIX
+    IN_ADC -->|"I2S 32bit"| SAI4A --> FX -->|"2ch"| MIX
+    IN_MAIN -->|"USB Audio OUT + FB"| USB_RX --> RB_RX -->|"2ch"| MIX
+    IN_FRONT -->|"USB Audio + FB"| F4_FRONT -->|"I2S + LinkSync"| SAI1A -->|"2ch"| MIX
+    IN_REAR -->|"USB Audio + FB"| F4_REAR -->|"I2S + LinkSync"| SAI1B -->|"2ch"| MIX
 
     FX -->|"Loopback OFF"| RB_TX
     MIX -.->|"Loopback ON"| RB_TX
