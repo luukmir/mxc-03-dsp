@@ -37,8 +37,8 @@
 ```mermaid
 flowchart LR
     subgraph Inputs["入力 (8ch / 4 系統)"]
-        IN_ADC["1. 楽器入力 (外部 ADC: In 1 / In 2)"]
-        IN_MAIN["2. Main USB ホスト (PC / Mac / コンソール)"]
+        IN_ADC["1. 楽器入力 (外部 ADC: 2ch)"]
+        IN_MAIN["2. Main USB ホスト (PC / タブレット / コンソール)"]
         IN_FRONT["3. Front USB ホスト (モバイル / コンソール)"]
         IN_REAR["4. Rear USB ホスト (モバイル / コンソール)"]
     end
