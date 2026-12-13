@@ -1,6 +1,6 @@
 /**
  * @file effects_chain.hpp
- * @brief Effect chain configuration and public control API.
+ * @brief Effect chain configuration and public thread-safe control API.
  */
 
 #pragma once
@@ -10,6 +10,7 @@
 #include "bass_preamp.hpp"
 #include "effector.hpp"
 #include <array>
+#include <atomic>
 #include <cstddef>
 
 namespace FX {
@@ -17,15 +18,15 @@ namespace FX {
 // Effects Chain Configuration
 // ========================================================================
 /** @brief Maximum number of effect slots in chain. */
-constexpr size_t MaxChainCount{5};
+constexpr size_t MaxChainCount{5U};
 
 // ========================================================================
 // Effect Instances and State
 // ========================================================================
 /** @brief Ordered pointers to active effects. */
 extern std::array<Effector *, MaxChainCount> effectChain;
-/** @brief Bypass state for each effect slot. */
-extern std::array<bool, MaxChainCount> isBypassed;
+/** @brief Thread-safe bypass state for each effect slot. */
+extern std::array<std::atomic<bool>, MaxChainCount> isBypassed;
 
 /** @brief Bass preamp effect instance. */
 extern BassPreAmp sadowskyPreAmp;
@@ -35,29 +36,19 @@ extern AutoWah autoWah;
 // ========================================================================
 // Chain Management Interface
 // ========================================================================
-/**
- * @brief Initialize the effects chain
- */
 void initializeChain();
-
-/**
- * @brief Process audio samples through effects chain
- * @param pLeft pointer to left channel samples
- * @param pRight pointer to right channel samples
- * @param numFrames number of frames to process
- */
 void processChain(float32_t *pLeft, float32_t *pRight, uint32_t numFrames);
 
-/**
- * @brief Toggle bypass state of an effect
- * @param index effect index (0 to MaxChainCount-1)
- */
 void toggleBypass(size_t index);
-
-/**
- * @brief Get bypass state of an effect
- * @param index effect index
- * @return true if bypassed, false otherwise
- */
+void setBypass(size_t index, bool bypass);
 bool isBypassedEffect(size_t index);
+
+/** @brief Return effect pointer at slot @p index, or nullptr if empty. */
+Effector *getEffect(size_t index);
+
+/** @brief Return number of populated (non-null) slots in chain. */
+size_t populatedSlotCount();
+
+/** @brief Return number of currently active (non-null && not bypassed) slots. */
+size_t activeEffectCount();
 } // namespace FX
