@@ -17,17 +17,17 @@
    - USB スタックに **TinyUSB v0.21.0** を採用し、**48 kHz / 16-bit / Stereo の再生（Speaker OUT `0x01`）＋録音（Mic IN `0x82`）＋明示的 Feedback（ISO IN `0x81`, 10.14 固定小数点 3 byte, `bRefresh = 0`）** を単一の Full-Speed PHY 上でフルデュプレックス動作させています。
    - 再生側では、外部クロック入力モードの `TIM4`（`PD12`）で SAI4 の LRCLK (48 kHz) エッジ数を 32 パケット (32 ms) ごとに実測し、`mainUSBRxBuffer` 残量トリム（目標 512 frames）を合成して `tud_audio_fb_set()` へ渡すことで、ホストと SAI4 のクロック差を吸収します（ホスト音量・ミュートも L/R 事前計算ゲインで反映）。
    - さらに **Feedback 非対応ホスト（Nintendo Switch / PS4 等）向けソフトウェア ASRC ＋ 2 段階ハイブリッド自動判別（`AudioResampler`）** を Main USB 再生パスにも搭載しています。PC / Apple では `FeedbackLocked`（ビットパーフェクト・バイパス）を維持しつつ、Feedback EP を読まない／無視するホストを検知すると自動で **4 点 3 次 Hermite 補間＋臨界減衰 PI 制御（±1.5%）** へクリックレス移行し、無用な `ep_fb` 再投入も停止します（F411 と同一モジュールを共有）。
-   - 録音側では、`AudioPipeline::RecordSource`（デフォルト: **ADC 楽器入力＋FX 適用後**、将来切替: **マスターミックス／ループバック**）から `mainUSBTxBuffer` へ書き込み、`tud_audio_tx_done_isr()` 内でバッファ残量に応じて **47 / 48 / 49 frames（188 / 192 / 196 B）** を動的選択することで、±2.08% までのクロック偏差でもオーバーラン／アンダーランなく安定録音できます。
+   - 録音側では、`AudioPipeline::RecordSource`（`SYS` タブの `Loopback OFF`: **ADC 楽器入力＋FX 適用後 (`AdcPostFx`)** / `Loopback ON`: **マスターミックス (`MasterLoopback`)** で切替可能）から `mainUSBTxBuffer` へ書き込み、`tud_audio_tx_done_isr()` 内でバッファ残量に応じて **47 / 48 / 49 frames（188 / 192 / 196 B）** を動的選択することで、±2.08% までのクロック偏差でもオーバーラン／アンダーランなく安定録音できます。
 2. **2 マイコン間 I2S 接続の位相・ビットずれ防止（独自 LinkSync プロトコル）**
    - I2S Slave TX（F411）↔ SAI Slave RX（H723）は起動順やクロック投入タイミングによって 1 ビット／1 フレームずれて爆音ノイズになる問題があります。
    - そこで Front（`PF7` / `PF8`）・Rear（`PG1` / `PF9`）各 2 線のハンドシェイクと **L/R 独立の同期用ダミーパターン（L: `0x96A5` / R: `0x5A69`）** を導入し、8 ブロック連続一致でビットずれ・L/R 反転がないことを確認したのち、実音声への切替完了を待ってから 20 ms フェードインで開くことで、起動順を問わず 2 系統独立して無ノイズ接続できます。
 3. **リアルタイム DSP（C++14 / CMSIS-DSP / ロックフリー設計）**
    - 48 kHz / 1 ms（48 フレーム）ブロック単位で 32-bit float 内部処理を実行し、出力前に `[-1.0f, 1.0f]` クランプと NaN ガードで安全に int32 へ変換します。
    - USB 受信割り込みと SAI DMA 割り込み間のデータ受け渡しは `std::atomic` ベースの **オーバーフロー保護付きロックフリー・リングバッファ** (`AudioRingBuffer`) を使用し、割り込み優先度は短時間・確定的な USB (`1`) > オーディオメイン DMA (`2`) > サブオーディオ DMA (`3`) > SysTick (`10`) > UI (`12–15`) へ階層化することで、重い DSP / ASRC 処理中でも USB ISO フレーム欠落を防いでいます。
-   - 拡張可能な 5 スロット・エフェクトチェーン（抽象基底クラス `Effector`）を設計し、現在は **Bass Preamp（2 バンド・シェルフ EQ）** と **Auto-Wah（ステレオ対応エンベロープ追従フィルタ）** を実装しています。
+   - 拡張可能な最大 5 スロット・エフェクトチェーン（抽象基底クラス `Effector`）を設計しており、EQ / 歪み系 / モジュレーション系 / 空間系などを自由に組み込めます（現在は **Bass Preamp（2 バンド・シェルフ EQ）** と **Auto-Wah（ステレオ対応エンベロープ追従フィルタ）** を実装済み）。
 4. **1.47" カラー IPS (`320×172`) 向け 1 エンコーダ 1 ボタン UI と高速 PC シミュレータ**
    - 実機 **1.47" ST7789 IPS (`320×172`)** を見据えた 18 色インデックスカラー描画エンジン (`Display`, 55 KB VRAM) とピクセルグリッド設計の高精細フォント (`font_modern.hpp`) を搭載し、**`MIX` / `FX` / `TUNE` / `SYS`** の 4 タブを 1 エンコーダ＋1 ボタン（短押し／長押し・速度感応アクセラレーション付き）で操作できます。
-   - **6ch リアルタイムレベルメーター (`AudioMeter`)**（dB バリスティクス・ピークホールド・CLIP 警告・Mono/Stereo 入力切替）、**自己記述型 FX パラメータ編集**、**5 弦ベース `B0 (30.87 Hz)` 対応 YIN クロマチックチューナー (`PitchTuner`)**、および **内蔵 Flash 設定不揮発保存 (`SettingsStorage`, 3 秒デバウンス自動保存＋起動時コンパクション＋`Factory Reset`)** を統合しています。
+   - **6 ストリップ・リアルタイムレベルメーター (`AudioMeter`)**（dB バリスティクス・ピークホールド・CLIP 警告・Mono/Stereo 入力切替）、**自己記述型 FX パラメータ編集**、**5 弦ベース `B0 (30.87 Hz)` 対応 YIN クロマチックチューナー (`PitchTuner`)**、および **内蔵 Flash 設定不揮発保存 (`SettingsStorage`, 3 秒デバウンス自動保存＋起動時コンパクション＋`Factory Reset`)** を統合しています。
    - PC 上の Python シミュレータ (`Simulation/oled_simulator.py`) とは `USART3` (`2 Mbps`) 上で **水平 Dirty Span ハイブリッド 1B/2B RLE 差分圧縮＋フレーム原子表示** によりテアリングなしでリアルタイム連動します。
 
 ---
@@ -36,46 +36,48 @@
 
 ```mermaid
 flowchart LR
-    subgraph Inputs["入力 (4 系統)"]
-        IN_ADC["1. 楽器入力 (外部 ADC: I1 / I2)"]
-        IN_MAIN["2. Main USB ホスト (PC / Mac / Console)"]
-        IN_FRONT["3. Front USB ホスト (スマホ / Console)"]
-        IN_REAR["4. Rear USB ホスト (増設機器)"]
+    subgraph Inputs["入力 (8ch / 4 系統)"]
+        IN_ADC["1. 楽器入力 (外部 ADC: 2ch)"]
+        IN_MAIN["2. Main USB ホスト (PC / タブレット / コンソール)"]
+        IN_FRONT["3. Front USB ホスト (モバイル / コンソール)"]
+        IN_REAR["4. Rear USB ホスト (モバイル / コンソール)"]
     end
 
-    subgraph Bridges["サブ USB-I2S ブリッジ (F411 x 2台 / 1台1USB)"]
-        F4_FRONT["F411 Bridge #1 (mxc-03-usb-bridge) — UAC1.0 Async → I2S Slave TX"]
-        F4_REAR["F411 Bridge #2 (mxc-03-usb-bridge) — UAC1.0 Async → I2S Slave TX"]
+    subgraph Bridges["サブ USB-I2S ブリッジ (F411 x 2台)"]
+        F4_FRONT["F411 #1 (UAC1.0 Async + ASRC → I2S TX)"]
+        F4_REAR["F411 #2 (UAC1.0 Async + ASRC → I2S TX)"]
     end
 
     subgraph H723["メイン機: mxc-03-dsp (STM32H723ZG @ 550 MHz)"]
         SAI4A["SAI4_A (Master RX / 48kHz クロック親)"]
-        FX["FX Chain (BassPreAmp / AutoWah)"]
-        USB_M["USB_OTG_HS (TinyUSB UAC 1.0 Full-Duplex + TIM4 Feedback)"]
-        RB_RX["mainUSBRxBuffer + AudioResampler (ASRC / 自動判別)"]
-        RB_TX["mainUSBTxBuffer (Lock-Free SPSC)"]
+        USB_RX["USB_OTG_HS RX (UAC1.0 OUT + Feedback)"]
+        FX["FX Chain (最大 5 スロット: EQ / 歪み / 変調 / 空間系 など)"]
+        RB_RX["mainUSBRxBuffer + AudioResampler (ASRC)"]
         SAI1A["SAI1_A (Slave RX + LinkSync)"]
         SAI1B["SAI1_B (Slave RX + LinkSync)"]
-        MIX["6ch デジタルミキサー & Master (float32 / 1ms / 出力クランプ)"]
-        SAI4B["SAI4_B (Slave TX, 32bit)"]
-        UI["UI / 入力制御 (TIM3 + Button + USART3 IT)"]
+        MIX["8ch 入力デジタルミキサー & Master (float32)"]
+        RB_TX["mainUSBTxBuffer (Lock-Free SPSC)"]
+        USB_TX["USB_OTG_HS TX (UAC1.0 Mic IN / 47-49f)"]
+        SAI4B["SAI4_B (Slave TX / I2S 32bit)"]
+        UI["UI / 入力制御 (TIM3 + Button + USART3)"]
     end
 
     subgraph Outputs["出力"]
-        OUT_DAC["外部 DAC / モニター出力 (MN)"]
         OUT_REC["Main USB 録音出力 (PC / Mac へ Mic IN)"]
-        OUT_OLED["1.47 in ST7789 IPS / PC Simulator (USART3 2Mbps)"]
+        OUT_DAC["外部 DAC / モニター出力 (MN)"]
+        OUT_OLED["1.47 in ST7789 IPS / PC Simulator"]
     end
 
-    IN_ADC -->|"I2S 32bit (直結)"| SAI4A --> FX --> MIX
-    FX -->|"録音タップ (デフォルト: AdcPostFx)"| RB_TX --> USB_M -->|"USB Audio IN (47-49f動的制御)"| OUT_REC
-    MIX -.->|"将来オプション: MasterLoopback"| RB_TX
-    IN_MAIN -->|"USB Audio OUT + Feedback (直結)"| USB_M --> RB_RX --> MIX
-    IN_FRONT -->|"USB Audio + Feedback"| F4_FRONT -->|"I2S + LinkSync (SAI4クロック同期)"| SAI1A --> MIX
-    IN_REAR -->|"USB Audio + Feedback"| F4_REAR -->|"I2S + LinkSync (SAI4クロック同期)"| SAI1B --> MIX
+    IN_ADC -->|"I2S 32bit"| SAI4A --> FX -->|"2ch"| MIX
+    IN_MAIN -->|"USB Audio OUT + FB"| USB_RX --> RB_RX -->|"2ch"| MIX
+    IN_FRONT -->|"USB Audio + FB"| F4_FRONT -->|"I2S + LinkSync"| SAI1A -->|"2ch"| MIX
+    IN_REAR -->|"USB Audio + FB"| F4_REAR -->|"I2S + LinkSync"| SAI1B -->|"2ch"| MIX
 
+    FX -->|"Loopback OFF"| RB_TX
+    MIX -.->|"Loopback ON"| RB_TX
+    RB_TX --> USB_TX -->|"USB Audio IN"| OUT_REC
     MIX --> SAI4B -->|"I2S 32bit"| OUT_DAC
-    UI -->|"320x172 差分RLE 非同期送信 / コマンド受信"| OUT_OLED
+    UI -->|"320x172 差分RLE (2Mbps)"| OUT_OLED
 ```
 
 > ※ サブ機の F411 ブリッジ（`mxc-03-usb-bridge`）は **1 台につき USB ホスト 1 系統** を受け持つ構成（Front 用・Rear 用の計 2 台）で、Main USB と外部 ADC は H723 へ直結します。`SAI4_A` が生成するマスタークロック（MCLK / LRCLK 48 kHz / BCLK）を外部 ADC・外部 DAC・2 台の F411 へ分配し、全系統を単一クロックドメイン上で同期しています。
@@ -108,10 +110,10 @@ flowchart LR
 | **USB エンドポイント** | `0x01` Speaker ISO OUT (196 B) / `0x81` Explicit Feedback ISO IN (3 B, 10.14 形式, `bRefresh = 0`) / `0x82` Mic ISO IN (196 B, 47–49 frames 動的制御) |
 | **USB 音量・ミュート** | Speaker / Mic 独立 Feature Unit（`-80.0 dB`〜`0.0 dB`、0.5 dB 刻み、Master / L / R 対応） |
 | **Main USB ソフトウェア ASRC** | `AudioResampler::Controller`（F411 と共通モジュール）<br/>- Feedback 対応ホスト: ビットパーフェクト・バイパス（`mode = 1: FeedbackLocked`）<br/>- Feedback 非対応ホスト: 2 段階自動判別（`mode = 2: AsrcNoFbPoll` / `mode = 3: AsrcFbIgnored`: `|err| > 224` かつ 100 ms 窓非収束 400 ms で OS バースト誤爆を防止）→ 4 点 3 次 Hermite 補間＋臨界減衰 PI 制御（±1.5%） |
-| **録音ソース選択** | `AudioPipeline::RecordSource` — デフォルト: `AdcPostFx`（ADC 楽器入力＋FX 適用後）、将来切替: `MasterLoopback`（マスターミックス） |
+| **録音ソース選択** | `AudioPipeline::RecordSource` — `SYS` タブの `Loopback` で切替可能（`OFF`: `AdcPostFx` ADC 楽器入力＋FX 適用後 / `ON`: `MasterLoopback` マスターミックス） |
 | **DMA 構成** | SAI4_A / SAI4_B: **BDMA** Ch0/Ch1（Circular、`.sram4` 配置）<br/>SAI1_A / SAI1_B: **DMA1** Stream0/Stream1（Circular） |
-| **エフェクトチェーン** | 最大 5 スロット（`FX::MaxChainCount = 5`）、スロット別バイパス対応（初期状態すべて BYPASS）、`EffectParamDesc` による自己記述パラメータ API・スレッドセーフ（atomic）更新<br/>- Slot 0: **BassPreAmp**（Low Shelf 60 Hz / High Shelf 4 kHz、最大 +18 dB、VOL 0–150%）<br/>- Slot 1: **AutoWah**（エンベロープ追従 Biquad、SENS / RESO / MIX / GAIN） |
-| **ミキサー系統** | Mono 時 6ch（`In 1` / `In 2` / `USB 1` / `USB 2` / `USB 3` / `Master`）、Stereo 時 5ch（`Stereo In` 結合 / `USB 1–3` / `Master`）、1% 刻み＋速度感応エンコーダ加速（`1x→2x→5x→10x`） |
+| **エフェクトチェーン** | 最大 5 スロット（`FX::MaxChainCount = 5`：EQ / 歪み系 / モジュレーション系 / 空間系などへ拡張可能）、スロット別バイパス対応（初期状態すべて BYPASS）、`EffectParamDesc` による自己記述パラメータ API・スレッドセーフ（atomic）更新<br/>- 実装済み Slot 0: **BassPreAmp**（Low Shelf 60 Hz / High Shelf 4 kHz、最大 +18 dB、VOL 0–150%）<br/>- 実装済み Slot 1: **AutoWah**（エンベロープ追従 Biquad、SENS / RESO / MIX / GAIN） |
+| **ミキサー系統** | **8ch 入力（2 Mono / 1 Stereo ADC ＋ 3 Stereo USB）＋ Master 出力**<br/>UI ストリップ：Mono 時 6 ストリップ（`In 1` / `In 2` / `USB 1` / `USB 2` / `USB 3` / `Master`）、Stereo 時 5 ストリップ（`Stereo In` / `USB 1–3` / `Master`）、1% 刻み＋速度感応エンコーダ加速（`1x→2x→5x→10x`） |
 | **レベルメーター / チューナー** | `AudioMeter`（ISR ロックフリーピーク取得 → メインループ `-48..0 dB` 減衰・ピークホールド・CLIP ラッチ）<br/>`PitchTuner`（ADC ドライ音 8 倍デシメーション → 6 kHz メインループ YIN ピッチ検出、`B0 30.87 Hz` 対応、A4 基準 438–445 Hz、サイレントチューニング用 `MUTE/THRU` 切替） |
 | **設定の不揮発保存** | `SettingsStorage`（内蔵 Flash Sector 7 `0x080E0000` / 128 KB に 192 B CRC32 付きレコードをログ追記、最大 682 スロット）<br/>- ミキサー音量・Input Mode・Loopback・FX バイパス/パラメータ・Tuner A4/Mute を変更後 **3 秒静止で自動保存**（~0.3 ms、無変更スキップ）<br/>- 起動時（オーディオ DMA 開始前）に 600 スロット到達で自動コンパクション、`SYS` タブから 2 段階確認付き `Factory Reset` に対応 |
 
@@ -123,8 +125,8 @@ flowchart LR
 |---|---|---|---|
 | **ADC 入力 & マスタークロック** | `SAI4_Block_A` (Master RX) | `PE2` (`MCLK_A`), `PE4` (`FS_A`), `PE5` (`SCK_A`), `PE6` (`SD_A`) | 外部 ADC 受信＋全系への MCLK / LRCLK / BCLK 供給 |
 | **DAC 出力（モニター）** | `SAI4_Block_B` (Slave TX) | `PE3` (`SD_B`) | `SAI4_A` 同期でのステレオ 32-bit I2S 出力 |
-| **Front USB (F411) 受信** | `SAI1_Block_A` (Slave RX) | `PD6` (`SD_A`) | `SAI4` 外部同期での 16-bit extended I2S 受信 |
-| **Rear USB (増設) 受信** | `SAI1_Block_B` (Slave RX) | `PF6` (`SD_B`) | `SAI4` 外部同期での 16-bit extended I2S 受信 |
+| **Front USB (F411 #1) 受信** | `SAI1_Block_A` (Slave RX) | `PD6` (`SD_A`) | `SAI4` 外部同期での 16-bit extended I2S 受信 |
+| **Rear USB (F411 #2) 受信** | `SAI1_Block_B` (Slave RX) | `PF6` (`SD_B`) | `SAI4` 外部同期での 16-bit extended I2S 受信 |
 | **LinkSync ハンドシェイク (Front)** | `GPIO` | `PF7` (`H723_READY_OUT`), `PF8` (`F411_READY_IN`) | F411 #1 との同期状態通知（L:`0x96A5` / R:`0x5A69` パターン検出後に High） |
 | **LinkSync ハンドシェイク (Rear)** | `GPIO` | `PG1` (`H723_REAR_READY_OUT`), `PF9` (`F411_REAR_READY_IN`) | F411 #2 との同期状態通知（Front と同一プロトコルで独立制御） |
 | **USB Audio (Main)** | `USB_OTG_HS` (FS PHY) | `PA11` (`DM`), `PA12` (`DP`)（VBUS sensing OFF） | ホスト PC との UAC 1.0 Full-Duplex 非同期オーディオ通信 |
@@ -145,7 +147,7 @@ MXC-03/
 │   │   ├── audio_ring_buffer.hpp   # std::atomic ロックフリー・リングバッファ (オーバーラン保護付き)
 │   │   ├── audio_resampler.hpp     # ソフトウェア ASRC (分離カーネル) + 2段階 Feedback 自動判別 + PI制御 (F411共通)
 │   │   ├── audio_pipeline.hpp      # 1 ms オーディオブロック処理・Mono/Stereo切替・録音ソース切替
-│   │   ├── audio_meter.hpp         # ロックフリー 6ch ピークレベルメーター (dBバリスティクス・ピークホールド・CLIP)
+│   │   ├── audio_meter.hpp         # ロックフリー 6ストリップ・ピークレベルメーター (dBバリスティクス・ピークホールド・CLIP)
 │   │   ├── pitch_tuner.hpp         # 5弦ベース対応 YIN クロマチックチューナー (6 kHz デシメーション)
 │   │   ├── link_sync.hpp           # F411 間 I2S LinkSync 2ch 受信ハンドシェイク・フェードイン制御
 │   │   ├── tusb_config.h           # TinyUSB 設定 (STM32H7 rhport 0 FS, UAC 1.0 Full-Duplex)
@@ -167,7 +169,7 @@ MXC-03/
 │       ├── audio_system.cpp        # DMAバッファ (.sram4配置含む)・RX/TX リングバッファ実体
 │       ├── audio_resampler.cpp     # 4点 3次 Hermite カーネル、PI ループ、自動判別ステートマシン
 │       ├── audio_pipeline.cpp      # ADC (Mono/Stereo) → チューナータップ → FX → 録音 → 3系統USB → メーター＆出力
-│       ├── audio_meter.cpp         # 6ch レベルメーター計算
+│       ├── audio_meter.cpp         # 6ストリップ・レベルメーター計算
 │       ├── pitch_tuner.cpp         # YIN (CMNDF + 放物線補間 + 3点メディアン) ピッチ検出
 │       ├── link_sync.cpp           # LinkSync Front/Rear 独立ハンドシェイク・切断監視
 │       ├── usb_hw.c                # OTG_HS ハードウェア初期化・tusb_time_millis_api()
@@ -178,7 +180,7 @@ MXC-03/
 │       ├── auto_wah.cpp            # ステレオ対応エンベロープ検出・atomic パラメータ制御
 │       ├── display_engine.cpp      # 描画プリミティブ・高精細フォント・ハイブリッド 1B/2B RLE 非同期送信
 │       ├── settings_storage.cpp    # Flash Word (32B) ログ追記・CRC32検証・Factory Reset 実装
-│       ├── ui_controller.cpp       # 4タブ UI (6chブロックメーター/ペダルボードFX/チューナー/SYS設定)
+│       ├── ui_controller.cpp       # 4タブ UI (6ストリップ・ブロックメーター/ペダルボードFX/チューナー/SYS設定)
 │       └── ui_input_manager.cpp    # 入力ポーリング・デバウンス・長押し・速度加速・UART エラー復帰
 ├── Middlewares/Third_Party/tinyusb/
 │   ├── LICENSE                     # TinyUSB MIT License
@@ -242,7 +244,7 @@ uv run Simulation/oled_simulator.py COM3
 - [x] **#005 `main.cpp` モジュール分割・UI テーブル駆動化・DSP 細部と未使用コード整理** — 完了。
 - [x] **#003 / #006 TinyUSB (UAC 1.0 Full-Duplex) 移行 & 録音デバイス（USB Audio IN）対応** — メイン機（H723）の USB スタックを TinyUSB v0.21.0 へ移行し、48 kHz / 16-bit / Stereo の再生＋録音同時動作（Explicit Feedback＋47–49 frames 動的 TX 制御＋録音ソース切替基盤）を実現完了。
 - [x] **#002 PS4 / Nintendo Switch などのコンソール機が USB Feedback に非対応な問題** — F411 (`mxc-03-usb-bridge`) および H723 (`mxc-03-dsp`) の両方に共通モジュール `AudioResampler`（Stage 1: 4 点 3 次 Hermite ASRC＋臨界減衰 PI 制御＋2 段階ハイブリッド自動判別）と USB 最優先の NVIC 階層を実装済み（将来の高音質化 Step 2: 16-tap ポリフェーズ FIR は Issue #13 にて管理）。
-- [x] **#16 1.47" (`320×172`) 1 エンコーダ 1 ボタン UI 全面刷新（6ch レベルメーター / Mono・Stereo 切替 / 自己記述 FX 編集 / YIN クロマチックチューナー / 録音ソース切替）** — 完了。
+- [x] **#16 1.47" (`320×172`) 1 エンコーダ 1 ボタン UI 全面刷新（6 ストリップ・レベルメーター / Mono・Stereo 切替 / 自己記述 FX 編集 / YIN クロマチックチューナー / Loopback 録音ソース切替）** — 完了。
 - [x] **#27 設定の不揮発保存（内蔵 Flash Sector 7 への CRC32 付き 3 秒自動保存・起動時自動コンパクション・Factory Reset）** — 完了。
 - [x] **#22 GitHub Actions CI 導入（独立 `Makefile` による ARM クロスビルド・シンボル検証・ASan/UBSan ホスト C++ ユニットテスト）** — 完了。
 - [x] **#15 Rear USB (`SAI1_B` / `PF6`) の LinkSync 2 チャンネル対応（`PG1` / `PF9` 独立ハンドシェイク＋20 ms フェードイン）** — 完了（実機確認済み）。
