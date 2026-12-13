@@ -18,6 +18,18 @@ void USB_HW_Init(void) {
     Error_Handler();
   }
 
+  // Enable CRS (Clock Recovery System) locked to USB1 SOF so internal HSI48
+  // stays within USB Full-Speed +/-0.25% tolerance across temperature drift.
+  __HAL_RCC_CRS_CLK_ENABLE();
+  RCC_CRSInitTypeDef crsInit = {0};
+  crsInit.Prescaler = RCC_CRS_SYNC_DIV1;
+  crsInit.Source = RCC_CRS_SYNC_SOURCE_USB1;
+  crsInit.Polarity = RCC_CRS_SYNC_POLARITY_RISING;
+  crsInit.ReloadValue = RCC_CRS_RELOADVALUE_DEFAULT;
+  crsInit.ErrorLimitValue = RCC_CRS_ERRORLIMIT_DEFAULT;
+  crsInit.HSI48CalibrationValue = RCC_CRS_HSI48CALIBRATION_DEFAULT;
+  HAL_RCCEx_CRSConfig(&crsInit);
+
   // Enable USB VDD33USB voltage level detector.
   HAL_PWREx_EnableUSBVoltageDetector();
 

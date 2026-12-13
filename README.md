@@ -90,7 +90,7 @@ flowchart LR
 | **ボード** | NUCLEO-H723ZG（Nucleo-144、ST-Link v3 搭載） |
 | **システムクロック** | **550 MHz**（HSE Bypass 8 MHz → PLL1: M=4, N=275, P=1） |
 | **オーディオクロック** | **12.288 MHz**（本番設計値 PLL3: M=5, N=192, P=25, FRACN=0 → 256 × 48 kHz ※ Nucleo 検証用に `PLL3N=190, FRACN=6240` で校正中、`main.cpp` に戻し手順記載） |
-| **USB クロック** | 48 MHz（内蔵 HSI48 → `USB_OTG_HS` 内蔵 FS PHY 使用） |
+| **USB クロック** | 48 MHz（内蔵 HSI48 ＋ **CRS** USB1 SOF 自動校正 → `USB_OTG_HS` 内蔵 FS PHY 使用） |
 | **メモリ** | Flash 1 MB / ITCM 64 KB / DTCM 128 KB / RAM_D1 320 KB / RAM_D2 32 KB / RAM_D3 (`.sram4`) 16 KB |
 | **開発言語・環境** | C++14（アプリ・DSP・UI・USB 制御）+ C11（HAL / TinyUSB）、STM32CubeIDE 1.17.0、GNU Tools for STM32 12.3 |
 | **DSP ライブラリ** | ARM CMSIS-DSP（`arm_biquad_cascade_df1_f32` 等） |
