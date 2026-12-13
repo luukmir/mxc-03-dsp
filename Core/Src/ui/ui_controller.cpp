@@ -858,11 +858,15 @@ void renderFxChainView() {
       Display::drawTextCentered(cx, SlotY + 35, "---", Color::Muted,
                                 Font::Small);
     } else if (!bypassed) {
+      char costStr[8]{};
+      std::snprintf(costStr, sizeof(costStr), "%u",
+                    static_cast<unsigned>(fx->dspCostUnits()));
       Display::fillRoundedRect(sx, SlotY, SlotW, SlotH, 6, Color::SurfaceHi);
       Display::fillRoundedRect(sx + 1, SlotY + 1, SlotW - 2, 16, 5, accent);
       Display::drawRoundedRect(sx, SlotY, SlotW, SlotH, 6,
                                selected ? Color::White : accent);
-      Display::fillCircle(cx, SlotY + 9, 3, Color::GreenBright);
+      Display::drawTextCentered(cx, centerTextY(SlotY + 1, 16, Font::Small),
+                                costStr, Color::Bg, Font::Small);
       Display::drawTextCentered(cx, SlotY + 32, fx->shortName(), Color::White,
                                 Font::Medium);
       // Stylized pedal knob icons
@@ -871,10 +875,17 @@ void renderFxChainView() {
       Display::drawVLine(sx + 15, SlotY + 60, 4, Color::White);
       Display::drawVLine(sx + 35, SlotY + 60, 4, Color::White);
     } else {
+      char costStr[8]{};
+      std::snprintf(costStr, sizeof(costStr), "%u",
+                    static_cast<unsigned>(fx->dspCostUnits()));
+      const bool canEnable{FX::canEnableEffect(i)};
       Display::fillRoundedRect(sx, SlotY, SlotW, SlotH, 6, Color::Surface);
       Display::drawRoundedRect(sx, SlotY, SlotW, SlotH, 6,
                                selected ? Color::Accent : Color::Border);
-      Display::fillCircle(cx, SlotY + 9, 3, Color::DimSeg);
+      Display::drawTextCentered(cx, centerTextY(SlotY + 1, 16, Font::Small),
+                                costStr,
+                                canEnable ? Color::Muted : Color::Orange,
+                                Font::Small);
       Display::drawTextCentered(cx, SlotY + 32, fx->shortName(), Color::Muted,
                                 Font::Medium);
       Display::drawTextCentered(cx, SlotY + 60, "BYP", Color::Muted,
