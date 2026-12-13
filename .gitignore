@@ -20,3 +20,8 @@ Thumbs.db
 .vscode/
 .metadata/
 compile_commands.json
+
+# Python simulator cache / virtualenvs
+__pycache__/
+*.py[cod]
+.venv/

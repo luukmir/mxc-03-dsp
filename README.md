@@ -25,8 +25,10 @@
    - 48 kHz / 1 ms（48 フレーム）ブロック単位で 32-bit float 内部処理を実行し、出力前に `[-1.0f, 1.0f]` クランプと NaN ガードで安全に int32 へ変換します。
    - USB 受信割り込みと SAI DMA 割り込み間のデータ受け渡しは `std::atomic` ベースの **オーバーフロー保護付きロックフリー・リングバッファ** (`AudioRingBuffer`) を使用し、割り込み優先度は短時間・確定的な USB (`1`) > オーディオメイン DMA (`2`) > サブオーディオ DMA (`3`) > SysTick (`10`) > UI (`12–15`) へ階層化することで、重い DSP / ASRC 処理中でも USB ISO フレーム欠落を防いでいます。
    - 拡張可能な 5 スロット・エフェクトチェーン（抽象基底クラス `Effector`）を設計し、現在は **Bass Preamp（2 バンド・シェルフ EQ）** と **Auto-Wah（ステレオ対応エンベロープ追従フィルタ）** を実装しています。
-4. **OLED UI と PC 上のリアルタイムシミュレータ**
-   - 128×64 モノクロ VRAM（1 bpp ページ構成）を描画エンジン (`Display`) で生成し、実機 OLED 実装に先立って UART 非同期割り込み送信 (`HAL_UART_Transmit_IT`) 経由で PC 上の Python (`Simulation/oled_simulator.py`) にライブ表示・キーボード操作できる開発環境を構築しています。
+4. **1.47" カラー IPS (`320×172`) 向け 1 エンコーダ 1 ボタン UI と高速 PC シミュレータ**
+   - 実機 **1.47" ST7789 IPS (`320×172`)** を見据えた 18 色インデックスカラー描画エンジン (`Display`, 55 KB VRAM) とピクセルグリッド設計の高精細フォント (`font_modern.hpp`) を搭載し、**`MIX` / `FX` / `TUNE` / `SYS`** の 4 タブを 1 エンコーダ＋1 ボタン（短押し／長押し・速度感応アクセラレーション付き）で操作できます。
+   - **6ch リアルタイムレベルメーター (`AudioMeter`)**（dB バリスティクス・ピークホールド・CLIP 警告・Mono/Stereo 入力切替）、**自己記述型 FX パラメータ編集**、**5 弦ベース `B0 (30.87 Hz)` 対応 YIN クロマチックチューナー (`PitchTuner`)** を統合しています。
+   - PC 上の Python シミュレータ (`Simulation/oled_simulator.py`) とは `USART3` (`2 Mbps`) 上で **水平 Dirty Span ハイブリッド 1B/2B RLE 差分圧縮＋フレーム原子表示** によりテアリングなしでリアルタイム連動します。
 
 ---
 
@@ -62,7 +64,7 @@ flowchart LR
     subgraph Outputs["出力"]
         OUT_DAC["外部 DAC / モニター出力 (MN)"]
         OUT_REC["Main USB 録音出力 (PC / Mac へ Mic IN)"]
-        OUT_OLED["OLED / PC Simulator (USART3 115200bps)"]
+        OUT_OLED["1.47&quot; ST7789 IPS / PC Simulator (USART3 2Mbps)"]
     end
 
     IN_ADC -->|"I2S 32bit (直結)"| SAI4A --> FX --> MIX
@@ -73,7 +75,7 @@ flowchart LR
     IN_REAR -->|"USB Audio + Feedback"| F4_REAR -->|"I2S (SAI4クロック同期)"| SAI1B --> MIX
 
     MIX --> SAI4B -->|"I2S 32bit"| OUT_DAC
-    UI -->|"128x64 VRAM 非同期送信 / コマンド受信"| OUT_OLED
+    UI -->|"320x172 差分RLE 非同期送信 / コマンド受信"| OUT_OLED
 ```
 
 > ※ サブ機の F411 ブリッジ（`mxc-03-usb-bridge`）は **1 台につき USB ホスト 1 系統** を受け持つ構成（Front 用・Rear 用の計 2 台）で、Main USB と外部 ADC は H723 へ直結します。`SAI4_A` が生成するマスタークロック（MCLK / LRCLK 48 kHz / BCLK）を外部 ADC・外部 DAC・2 台の F411 へ分配し、全系統を単一クロックドメイン上で同期しています。
@@ -108,8 +110,9 @@ flowchart LR
 | **Main USB ソフトウェア ASRC** | `AudioResampler::Controller`（F411 と共通モジュール）<br/>- Feedback 対応ホスト: ビットパーフェクト・バイパス（`mode = 1: FeedbackLocked`）<br/>- Feedback 非対応ホスト: 2 段階自動判別（`mode = 2: AsrcNoFbPoll` / `mode = 3: AsrcFbIgnored`: `|err| > 224` かつ 100 ms 窓非収束 400 ms で OS バースト誤爆を防止）→ 4 点 3 次 Hermite 補間＋臨界減衰 PI 制御（±1.5%） |
 | **録音ソース選択** | `AudioPipeline::RecordSource` — デフォルト: `AdcPostFx`（ADC 楽器入力＋FX 適用後）、将来切替: `MasterLoopback`（マスターミックス） |
 | **DMA 構成** | SAI4_A / SAI4_B: **BDMA** Ch0/Ch1（Circular、`.sram4` 配置）<br/>SAI1_A / SAI1_B: **DMA1** Stream0/Stream1（Circular） |
-| **エフェクトチェーン** | 最大 5 スロット（`FX::MaxChainCount = 5`）、スロット別バイパス対応<br/>- Slot 0: **BassPreAmp**（Low Shelf 60 Hz / High Shelf 4 kHz、最大 +18 dB、デフォルト ON）<br/>- Slot 1: **AutoWah**（エンベロープ追従 Biquad、150–6000 Hz、デフォルトバイパス） |
-| **ミキサー系統** | `I1` (ADC L) / `I2` (ADC R) / `UM` (Main USB) / `UF` (Front USB) / `UR` (Rear USB) / `MN` (Master)（各 20 ステップ調整） |
+| **エフェクトチェーン** | 最大 5 スロット（`FX::MaxChainCount = 5`）、スロット別バイパス対応（初期状態すべて BYPASS）、`EffectParamDesc` による自己記述パラメータ API・スレッドセーフ（atomic）更新<br/>- Slot 0: **BassPreAmp**（Low Shelf 60 Hz / High Shelf 4 kHz、最大 +18 dB、VOL 0–150%）<br/>- Slot 1: **AutoWah**（エンベロープ追従 Biquad、SENS / RESO / MIX / GAIN） |
+| **ミキサー系統** | Mono 時 6ch（`In 1` / `In 2` / `USB 1` / `USB 2` / `USB 3` / `Master`）、Stereo 時 5ch（`Stereo In` 結合 / `USB 1–3` / `Master`）、1% 刻み＋速度感応エンコーダ加速（`1x→2x→5x→10x`） |
+| **レベルメーター / チューナー** | `AudioMeter`（ISR ロックフリーピーク取得 → メインループ `-48..0 dB` 減衰・ピークホールド・CLIP ラッチ）<br/>`PitchTuner`（ADC ドライ音 8 倍デシメーション → 6 kHz メインループ YIN ピッチ検出、`B0 30.87 Hz` 対応、A4 基準 438–445 Hz、サイレントチューニング用 `MUTE/THRU` 切替） |
 
 ---
 
@@ -125,8 +128,8 @@ flowchart LR
 | **USB Audio (Main)** | `USB_OTG_HS` (FS PHY) | `PA11` (`DM`), `PA12` (`DP`)（VBUS sensing OFF） | ホスト PC との UAC 1.0 Full-Duplex 非同期オーディオ通信 |
 | **Feedback 用 LRCLK 計測** | `TIM4` (External Clock 1) | `PD12` (`TIM4_CH1`) | `SAI4_FS_A` (48 kHz) の立ち上がりエッジをカウント |
 | **ロータリーエンコーダ** | `TIM3` (Encoder TI12) | `PC6` (`CH1`), `PC7` (`CH2`) | 音量・チャンネル操作（×4 デコード、4 カウント＝1 ステップ） |
-| **ユーザーボタン** | `BSP_PB` (`EXTI15_10`) | オンボード青ボタン (`BUTTON_USER`) | 短押し: 決定/モード切替 (`E`)、500 ms 以上長押し: ホーム復帰 (`R`) |
-| **OLED シミュレータ / UART** | `USART3` (`COM1`) | ST-Link VCP (`115200 bps`) | `0xFF 0xAA` + 1024 byte VRAM 送信、キーボードコマンド受信 |
+| **ユーザーボタン** | `BSP_PB` (`EXTI15_10`) | オンボード青ボタン (`BUTTON_USER`) | 短押し: 決定/トグル、500 ms 以上長押し: 戻る / タブ選択バー切替 |
+| **ディスプレイシミュレータ / UART** | `USART3` (`COM1`) | ST-Link V3 VCP (`2,000,000 bps`) | `0xFF 0xAD` 水平 Dirty Span ハイブリッド RLE 送信、コマンド／`'S'` 再同期受信 |
 
 ---
 
@@ -139,40 +142,45 @@ MXC-03/
 │   │   ├── audio_system.hpp        # オーディオ設定、変換/クランプ、DMAバッファ宣言、Mixer状態
 │   │   ├── audio_ring_buffer.hpp   # std::atomic ロックフリー・リングバッファ (オーバーラン保護付き)
 │   │   ├── audio_resampler.hpp     # ソフトウェア ASRC (分離カーネル) + 2段階 Feedback 自動判別 + PI制御 (F411共通)
-│   │   ├── audio_pipeline.hpp      # 1 ms オーディオブロック処理・ミキシング・録音ソース切替
+│   │   ├── audio_pipeline.hpp      # 1 ms オーディオブロック処理・Mono/Stereo切替・録音ソース切替
+│   │   ├── audio_meter.hpp         # ロックフリー 6ch ピークレベルメーター (dBバリスティクス・ピークホールド・CLIP)
+│   │   ├── pitch_tuner.hpp         # 5弦ベース対応 YIN クロマチックチューナー (6 kHz デシメーション)
 │   │   ├── link_sync.hpp           # F411 間 I2S LinkSync 受信ハンドシェイク・フェードイン制御
 │   │   ├── tusb_config.h           # TinyUSB 設定 (STM32H7 rhport 0 FS, UAC 1.0 Full-Duplex)
 │   │   ├── usb_hw.h                # USB_OTG_HS クロック/GPIO/NVIC 初期化 & VBUS sensing OFF
 │   │   ├── usb_descriptors.h       # UAC 1.0 インターフェース/EP/Entity ID・フォーマット定義
 │   │   ├── usb_audio_app.hpp       # TinyUSB 音声状態 API・Live Expressions 診断構造体 (gUsbAudioDbg)
-│   │   ├── effector.hpp            # エフェクター抽象基底クラス
-│   │   ├── effects_chain.hpp       # 5スロット・エフェクトチェーン管理
-│   │   ├── bass_preamp.hpp         # 2バンド・ベースプリアンプ (Low/High Shelf)
-│   │   ├── auto_wah.hpp            # エンベロープ追従オートワウ
-│   │   ├── display_engine.hpp      # 128x64 1bpp VRAM 描画・非同期 UART 転送
-│   │   ├── font5x7_ascii.hpp       # 5x7 ASCII ビットマップフォント
-│   │   ├── ui_controller.hpp       # 3モード UI ステートマシン
-│   │   └── ui_input_manager.hpp    # TIM3 エンコーダ / ボタン / UART 入力統合
+│   │   ├── effector.hpp            # エフェクター抽象基底クラス + EffectParamDesc 自己記述メタデータ
+│   │   ├── effects_chain.hpp       # 5スロット・エフェクトチェーン管理 (atomic バイパス)
+│   │   ├── bass_preamp.hpp         # 2バンド・ベースプリアンプ (Low/High Shelf, UI パラメータ公開)
+│   │   ├── auto_wah.hpp            # エンベロープ追従オートワウ (UI パラメータ公開)
+│   │   ├── display_engine.hpp      # 320x172 インデックスカラー描画・水平 Dirty Span RLE 転送
+│   │   ├── font5x7_ascii.hpp       # 5x7 ASCII ビットマップフォント (小バッジ用)
+│   │   ├── font_modern.hpp         # ピクセルグリッド設計高精細フォント (Small 9px / Medium 11px / Large 32px)
+│   │   ├── ui_controller.hpp       # 4タブ UI ステートマシン (MIX / FX / TUNE / SYS)
+│   │   └── ui_input_manager.hpp    # TIM3 速度感応アクセラレーション / ボタン / UART イベントキュー
 │   └── Src/
 │       ├── main.cpp                # ペリフェラル初期化、TinyUSB 起動、NVIC 優先度設定、HAL コールバック配線
 │       ├── audio_system.cpp        # DMAバッファ (.sram4配置含む)・RX/TX リングバッファ実体
 │       ├── audio_resampler.cpp     # 4点 3次 Hermite カーネル、PI ループ、自動判別ステートマシン
-│       ├── audio_pipeline.cpp      # ADC → FX → 録音タップ → 3系統 USB ミックス (Main USB ASRC含む) → 出力クランプ処理
+│       ├── audio_pipeline.cpp      # ADC (Mono/Stereo) → チューナータップ → FX → 録音 → 3系統USB → メーター＆出力
+│       ├── audio_meter.cpp         # 6ch レベルメーター計算
+│       ├── pitch_tuner.cpp         # YIN (CMNDF + 放物線補間 + 3点メディアン) ピッチ検出
 │       ├── link_sync.cpp           # LinkSync 3状態ハンドシェイク・切断監視
 │       ├── usb_hw.c                # OTG_HS ハードウェア初期化・tusb_time_millis_api()
 │       ├── usb_descriptors.c       # UAC 1.0 Full-Duplex ディスクリプタ一式 ("MXC-03", PID 0x5731)
 │       ├── usb_audio_app.cpp       # TinyUSB 制御/RX/TX コールバック・TIM4 Feedback・動的 Mic パケット制御
-│       ├── effects_chain.cpp       # エフェクトチェーン実行
-│       ├── bass_preamp.cpp         # CMSIS-DSP Biquad 係数計算・フィルタ処理
-│       ├── auto_wah.cpp            # ステレオ対応エンベロープ検出・動的フィルタ更新
-│       ├── display_engine.cpp      # 描画プリミティブ・HAL_UART_Transmit_IT 転送管理
-│       ├── ui_controller.cpp       # テーブル駆動メーター描画・ゲイン調整コマンド処理
-│       └── ui_input_manager.cpp    # 入力ポーリング・長押し判定
+│       ├── effects_chain.cpp       # エフェクトチェーン実行 (全スロット初期バイパス)
+│       ├── bass_preamp.cpp         # CMSIS-DSP Biquad 係数計算・atomic パラメータ制御
+│       ├── auto_wah.cpp            # ステレオ対応エンベロープ検出・atomic パラメータ制御
+│       ├── display_engine.cpp      # 描画プリミティブ・高精細フォント・ハイブリッド 1B/2B RLE 非同期送信
+│       ├── ui_controller.cpp       # 4タブ UI (6chブロックメーター/ペダルボードFX/チューナー/SYS設定)
+│       └── ui_input_manager.cpp    # 入力ポーリング・デバウンス・長押し・速度加速・UART エラー復帰
 ├── Middlewares/Third_Party/tinyusb/
 │   ├── LICENSE                     # TinyUSB MIT License
 │   └── src/                        # TinyUSB v0.21.0 最小構成 (core / audio_device / dwc2_stm32)
 ├── Simulation/
-│   └── oled_simulator.py           # Pygame による 128x64 OLED ライブシミュレータ
+│   └── oled_simulator.py           # Pygame による 1.47" (320x172) ST7789 IPS ライブシミュレータ (`uv run` 対応)
 └── MXC-03.ioc                      # STM32CubeMX 構成記録（以降コード生成不使用・手動管理）
 ```
 
@@ -207,18 +215,19 @@ MXC-03/
 2. `Project → Build All` でビルド。
 3. NUCLEO-H723ZG を ST-Link で接続し、`Run → Debug` で書き込み・実行。
 
-### 2. Python OLED シミュレータの起動（任意）
+### 2. Python 1.47" ST7789 シミュレータの起動（任意）
+PEP 723 メタデータ対応のため、`uv` 経由で依存関係を自動解決して 1 コマンドで起動できます（ST-Link COM ポート自動検出、既定 2 Mbps）：
 ```bash
-pip install pyserial pygame
-cd Simulation
-# oled_simulator.py 内の COM_PORT（デフォルト 'COM3'）を環境に合わせて変更
-python oled_simulator.py
+uv run Simulation/oled_simulator.py
+# COM ポートを手動指定する場合:
+uv run Simulation/oled_simulator.py COM3
 ```
 
-**操作方法（シミュレータのキーボード ／ 実機エンコーダ＋ボタン共通）：**
-- `A` / `D`（エンコーダ左／右回転）：マスター音量調整、チャンネル選択、選択チャンネルの音量調整
-- `E`（ユーザーボタン短押し）：モード遷移（`Home(Master)` → `SelectChannel` → `AdjustChannelVol` ⇄ `SelectChannel`）
-- `R`（ユーザーボタン 500 ms 長押し）：ホーム画面（`HomeAdjustMasterVol`）へ復帰
+**操作方法（シミュレータ ／ 実機 1 エンコーダ＋1 ボタン共通）：**
+- `A` / `D` / `←` / `→` / マウスホイール（エンコーダ回転）：Master 音量調整（1% 刻み＋速度加速）、メニュー・チャンネル・FX スロット選択、パラメータ編集、チューナー基準ピッチ（A4）調整
+- `E` / `Space` / `Enter`（ボタン短押し）：決定・編集切替・ON/OFF トグル（`TUNE` 画面では `MUTE / THRU` 切替）
+- `R` / `Esc` / `Backspace`（ボタン 500 ms 長押し）：1 階層戻る、トップ階層では上部タブバー（`MIX / FX / TUNE / SYS`、ライブプレビュー付き）へ切替
+- `S`（シミュレータのみ）：フルフレーム強制再同期
 
 ---
 
@@ -229,7 +238,8 @@ python oled_simulator.py
 - [x] **#005 `main.cpp` モジュール分割・UI テーブル駆動化・DSP 細部と未使用コード整理** — 完了。
 - [x] **#003 / #006 TinyUSB (UAC 1.0 Full-Duplex) 移行 & 録音デバイス（USB Audio IN）対応** — メイン機（H723）の USB スタックを TinyUSB v0.21.0 へ移行し、48 kHz / 16-bit / Stereo の再生＋録音同時動作（Explicit Feedback＋47–49 frames 動的 TX 制御＋録音ソース切替基盤）を実現完了。
 - [x] **#002 PS4 / Nintendo Switch などのコンソール機が USB Feedback に非対応な問題** — F411 (`mxc-03-usb-bridge`) および H723 (`mxc-03-dsp`) の両方に共通モジュール `AudioResampler`（Stage 1: 4 点 3 次 Hermite ASRC＋臨界減衰 PI 制御＋2 段階ハイブリッド自動判別）と USB 最優先の NVIC 階層を実装済み（将来の高音質化 Step 2: 16-tap ポリフェーズ FIR は Issue #13 にて管理）。
-- [ ] 実機 OLED ディスプレイ接続およびエフェクトパラメータ／録音ソース（`AdcPostFx` / `MasterLoopback`）の UI 操作対応。
+- [x] **#16 1.47" (`320×172`) 1 エンコーダ 1 ボタン UI 全面刷新（6ch レベルメーター / Mono・Stereo 切替 / 自己記述 FX 編集 / YIN クロマチックチューナー / 録音ソース切替）** — 完了（設定の Flash 不揮発保存は別 Issue にて継続）。
+- [ ] **#17 実機 1.47" (`320×172`) ST7789 IPS ディスプレイ SPI DMA ドライバ実装**。
 
 ---
 

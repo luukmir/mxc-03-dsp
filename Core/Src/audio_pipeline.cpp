@@ -4,33 +4,83 @@
  */
 
 #include "audio_pipeline.hpp"
+#include "audio_meter.hpp"
 #include "audio_system.hpp"
 #include "effects_chain.hpp"
 #include "link_sync.hpp"
+#include "pitch_tuner.hpp"
 #include "usb_audio_app.hpp"
 #include <array>
 #include <atomic>
+#include <cmath>
 
 namespace AudioPipeline {
 namespace {
 std::atomic<RecordSource> currentRecordSource{RecordSource::AdcPostFx};
+std::atomic<InputMode> currentInputMode{InputMode::Mono};
 
-void processADCMonoLeftChannelInput(uint32_t start, uint32_t numFrames) {
+void processADCStereoInput(uint32_t start, uint32_t numFrames,
+                           bool tunerMuted) {
+  const float32_t gain{tunerMuted ? 0.0f : Mixer::param.gainADCLeft};
+  float32_t peak{0.0f};
+  for (uint32_t i = start, j = 0U; j < numFrames; ++j, i += 2U) {
+    const float32_t leftRaw{static_cast<float32_t>(ADCRxBuffer[i]) *
+                            Audio::Convert::Int32ToFloat};
+    const float32_t rightRaw{static_cast<float32_t>(ADCRxBuffer[i + 1U]) *
+                             Audio::Convert::Int32ToFloat};
+    PitchTuner::pushAdcSample(0.5f * (leftRaw + rightRaw));
+
+    const float32_t leftScaled{leftRaw * gain};
+    const float32_t rightScaled{rightRaw * gain};
+    const float32_t absL{std::fabs(leftScaled)};
+    const float32_t absR{std::fabs(rightScaled)};
+    const float32_t framePeak{(absL > absR) ? absL : absR};
+    if (framePeak > peak) {
+      peak = framePeak;
+    }
+    Mixer::chLeft[j] = leftScaled;
+    Mixer::chRight[j] = rightScaled;
+  }
+  // Combined Stereo In meter reports peak on AdcL; AdcR stays idle.
+  AudioMeter::submitBlockPeak(AudioMeter::Channel::AdcL, peak);
+}
+
+void processADCMonoLeftChannelInput(uint32_t start, uint32_t numFrames,
+                                    bool tunerMuted) {
+  const float32_t gain{tunerMuted ? 0.0f : Mixer::param.gainADCLeft};
+  float32_t peak{0.0f};
   for (uint32_t i = start, j = 0U; j < numFrames; ++j, i += 2U) {
     const float32_t leftSample{static_cast<float32_t>(ADCRxBuffer[i]) *
                                Audio::Convert::Int32ToFloat};
-    Mixer::chLeft[j] = leftSample * Mixer::param.gainADCLeft;
-    Mixer::chRight[j] = leftSample * Mixer::param.gainADCLeft;
+    // Feed pre-FX dry instrument signal to tuner (no-op unless TUNE screen active).
+    PitchTuner::pushAdcSample(leftSample);
+    const float32_t scaled{leftSample * gain};
+    const float32_t absVal{std::fabs(scaled)};
+    if (absVal > peak) {
+      peak = absVal;
+    }
+    Mixer::chLeft[j] = scaled;
+    Mixer::chRight[j] = scaled;
   }
+  AudioMeter::submitBlockPeak(AudioMeter::Channel::AdcL, peak);
 }
 
-void processADCMonoRightChannelInput(uint32_t start, uint32_t numFrames) {
+void processADCMonoRightChannelInput(uint32_t start, uint32_t numFrames,
+                                     bool tunerMuted) {
+  const float32_t gain{tunerMuted ? 0.0f : Mixer::param.gainADCRight};
+  float32_t peak{0.0f};
   for (uint32_t i = start, j = 0U; j < numFrames; ++j, i += 2U) {
     const float32_t rightSample{static_cast<float32_t>(ADCRxBuffer[i + 1U]) *
                                 Audio::Convert::Int32ToFloat};
-    Mixer::chLeft[j] += rightSample * Mixer::param.gainADCRight;
-    Mixer::chRight[j] += rightSample * Mixer::param.gainADCRight;
+    const float32_t scaled{rightSample * gain};
+    const float32_t absVal{std::fabs(scaled)};
+    if (absVal > peak) {
+      peak = absVal;
+    }
+    Mixer::chLeft[j] += scaled;
+    Mixer::chRight[j] += scaled;
   }
+  AudioMeter::submitBlockPeak(AudioMeter::Channel::AdcR, peak);
 }
 
 void mixMainUSBAudio(uint32_t numFrames) {
@@ -52,14 +102,22 @@ void mixMainUSBAudio(uint32_t numFrames) {
     return;
   }
 
+  float32_t peak{0.0f};
   for (uint32_t j = 0U; j < numFrames; ++j) {
     const float32_t usbLeft{static_cast<float32_t>(usbTemp[j * 2U]) *
-                            Audio::Convert::Int16ToFloat};
+                            Audio::Convert::Int16ToFloat * gainLeft};
     const float32_t usbRight{static_cast<float32_t>(usbTemp[j * 2U + 1U]) *
-                             Audio::Convert::Int16ToFloat};
-    Mixer::chLeft[j] += usbLeft * gainLeft;
-    Mixer::chRight[j] += usbRight * gainRight;
+                             Audio::Convert::Int16ToFloat * gainRight};
+    const float32_t absL{std::fabs(usbLeft)};
+    const float32_t absR{std::fabs(usbRight)};
+    const float32_t framePeak{(absL > absR) ? absL : absR};
+    if (framePeak > peak) {
+      peak = framePeak;
+    }
+    Mixer::chLeft[j] += usbLeft;
+    Mixer::chRight[j] += usbRight;
   }
+  AudioMeter::submitBlockPeak(AudioMeter::Channel::UsbMain, peak);
 }
 
 void mixFrontUSBAudio(uint32_t start, uint32_t numFrames) {
@@ -67,35 +125,54 @@ void mixFrontUSBAudio(uint32_t start, uint32_t numFrames) {
     return;
   }
 
+  float32_t peak{0.0f};
   for (uint32_t i = start, j = 0U; j < numFrames; ++j, i += 2U) {
     const int16_t usbLeftRaw{
         static_cast<int16_t>(frontUSBRxBuffer[i] & 0xFFFF)};
     const int16_t usbRightRaw{
         static_cast<int16_t>(frontUSBRxBuffer[i + 1U] & 0xFFFF)};
-    const float32_t usbLeft{static_cast<float32_t>(usbLeftRaw) *
-                            Audio::Convert::Int16ToFloat};
-    const float32_t usbRight{static_cast<float32_t>(usbRightRaw) *
-                             Audio::Convert::Int16ToFloat};
     const float32_t fadeGain{LinkSync::consumeFadeGain()};
+    const float32_t totalGain{Mixer::param.gainFrontUSB * fadeGain};
+    const float32_t usbLeft{static_cast<float32_t>(usbLeftRaw) *
+                            Audio::Convert::Int16ToFloat * totalGain};
+    const float32_t usbRight{static_cast<float32_t>(usbRightRaw) *
+                             Audio::Convert::Int16ToFloat * totalGain};
+    const float32_t absL{std::fabs(usbLeft)};
+    const float32_t absR{std::fabs(usbRight)};
+    const float32_t framePeak{(absL > absR) ? absL : absR};
+    if (framePeak > peak) {
+      peak = framePeak;
+    }
 
-    Mixer::chLeft[j] += usbLeft * Mixer::param.gainFrontUSB * fadeGain;
-    Mixer::chRight[j] += usbRight * Mixer::param.gainFrontUSB * fadeGain;
+    Mixer::chLeft[j] += usbLeft;
+    Mixer::chRight[j] += usbRight;
   }
+  AudioMeter::submitBlockPeak(AudioMeter::Channel::UsbFront, peak);
 }
 
 void mixRearUSBAudio(uint32_t start, uint32_t numFrames) {
+  float32_t peak{0.0f};
   for (uint32_t i = start, j = 0U; j < numFrames; ++j, i += 2U) {
     const int16_t usbLeftRaw{static_cast<int16_t>(rearUSBRxBuffer[i] & 0xFFFF)};
     const int16_t usbRightRaw{
         static_cast<int16_t>(rearUSBRxBuffer[i + 1U] & 0xFFFF)};
     const float32_t usbLeft{static_cast<float32_t>(usbLeftRaw) *
-                            Audio::Convert::Int16ToFloat};
+                            Audio::Convert::Int16ToFloat *
+                            Mixer::param.gainRearUSB};
     const float32_t usbRight{static_cast<float32_t>(usbRightRaw) *
-                             Audio::Convert::Int16ToFloat};
+                             Audio::Convert::Int16ToFloat *
+                             Mixer::param.gainRearUSB};
+    const float32_t absL{std::fabs(usbLeft)};
+    const float32_t absR{std::fabs(usbRight)};
+    const float32_t framePeak{(absL > absR) ? absL : absR};
+    if (framePeak > peak) {
+      peak = framePeak;
+    }
 
-    Mixer::chLeft[j] += usbLeft * Mixer::param.gainRearUSB;
-    Mixer::chRight[j] += usbRight * Mixer::param.gainRearUSB;
+    Mixer::chLeft[j] += usbLeft;
+    Mixer::chRight[j] += usbRight;
   }
+  AudioMeter::submitBlockPeak(AudioMeter::Channel::UsbRear, peak);
 }
 
 void captureMainUSBAudio(uint32_t numFrames, float32_t masterScale) {
@@ -124,17 +201,26 @@ void captureMainUSBAudio(uint32_t numFrames, float32_t masterScale) {
 }
 
 void processOutput(uint32_t start, uint32_t numFrames) {
+  float32_t peak{0.0f};
   for (uint32_t i = start, j = 0U; j < numFrames; ++j, i += 2U) {
-    const float32_t leftOut{
-        Audio::Convert::clampSample(Mixer::chLeft[j] * Mixer::param.gainMaster)};
-    const float32_t rightOut{
-        Audio::Convert::clampSample(Mixer::chRight[j] * Mixer::param.gainMaster)};
+    const float32_t rawLeft{Mixer::chLeft[j] * Mixer::param.gainMaster};
+    const float32_t rawRight{Mixer::chRight[j] * Mixer::param.gainMaster};
+    const float32_t absL{std::fabs(rawLeft)};
+    const float32_t absR{std::fabs(rawRight)};
+    const float32_t framePeak{(absL > absR) ? absL : absR};
+    if (framePeak > peak) {
+      peak = framePeak;
+    }
+
+    const float32_t leftOut{Audio::Convert::clampSample(rawLeft)};
+    const float32_t rightOut{Audio::Convert::clampSample(rawRight)};
 
     monitorTxBuffer[i] =
         static_cast<int32_t>(leftOut * Audio::Convert::FloatToInt32);
     monitorTxBuffer[i + 1U] =
         static_cast<int32_t>(rightOut * Audio::Convert::FloatToInt32);
   }
+  AudioMeter::submitBlockPeak(AudioMeter::Channel::Master, peak);
 }
 
 void processBlock(uint32_t start, uint32_t end) {
@@ -142,9 +228,16 @@ void processBlock(uint32_t start, uint32_t end) {
   const uint32_t numFrames{numSamples / 2U};
   const RecordSource recSrc{
       currentRecordSource.load(std::memory_order_relaxed)};
+  const InputMode inMode{
+      currentInputMode.load(std::memory_order_relaxed)};
+  const bool tunerMuted{PitchTuner::isOutputMuted()};
 
-  processADCMonoLeftChannelInput(start, numFrames);
-  processADCMonoRightChannelInput(start, numFrames);
+  if (inMode == InputMode::Stereo) {
+    processADCStereoInput(start, numFrames, tunerMuted);
+  } else {
+    processADCMonoLeftChannelInput(start, numFrames, tunerMuted);
+    processADCMonoRightChannelInput(start, numFrames, tunerMuted);
+  }
   FX::processChain(Mixer::chLeft.data(), Mixer::chRight.data(), numFrames);
   if (recSrc == RecordSource::AdcPostFx) {
     captureMainUSBAudio(numFrames, 1.0f);
@@ -174,5 +267,13 @@ void setRecordSource(RecordSource source) {
 
 RecordSource getRecordSource() {
   return currentRecordSource.load(std::memory_order_relaxed);
+}
+
+void setInputMode(InputMode mode) {
+  currentInputMode.store(mode, std::memory_order_relaxed);
+}
+
+InputMode getInputMode() {
+  return currentInputMode.load(std::memory_order_relaxed);
 }
 } // namespace AudioPipeline

@@ -1,6 +1,6 @@
 /**
  * @file ui_controller.hpp
- * @brief UI state machine and command-driven control interface.
+ * @brief 1-encoder 1-button 4-tab OLED UI state machine (MIX / FX / TUNE / SYS).
  */
 
 #pragma once
@@ -8,57 +8,46 @@
 #include <cstdint>
 
 namespace UI {
-// ========================================================================
-// UI State Definitions
-// ========================================================================
-/**
- * @brief UI operation modes.
- */
-enum class Mode {
-  HomeAdjustMasterVol, // State 1: Adjust master volume
-  SelectChannel,       // State 2: Select input channel
-  AdjustChannelVol,    // State 3: Adjust selected channel volume
+/** @brief Normalized input events from encoder/button or UART simulator. */
+enum class Event : uint8_t {
+  RotateCw = 0U,
+  RotateCcw = 1U,
+  Click = 2U,
+  LongPress = 3U
 };
 
-/**
- * @brief Mutable UI controller state.
- */
-struct State {
-  Mode currentMode{Mode::HomeAdjustMasterVol};
-  int32_t selectedIdx{0}; // 0:IN1_L, 1:IN2_R, 2:USB_M, 3:USB_F, 4:USB_R
-  uint32_t pressStartTime{0};
-  bool isPressed{false};
+/** @brief Top-level UI tabs displayed in the header bar. */
+enum class Tab : uint8_t {
+  Mix = 0U,
+  Fx = 1U,
+  Tune = 2U,
+  Sys = 3U,
+  Count = 4U
 };
 
-// ========================================================================
-// UI Controller State
-// ========================================================================
-/** @brief Global UI state instance. */
-extern State state;
-/** @brief Render request flag toggled by UI events. */
+/** @brief Render request flag toggled by UI events or periodic tick. */
 extern volatile bool isRenderNeeded;
 
-// ========================================================================
-// UI Control Interface
-// ========================================================================
-/**
- * @brief Initialize UI state
- */
+/** @brief Initialize UI state machine to Home (MIX tab, MasterQuick mode). */
 void initialize();
 
 /**
- * @brief Render the UI to display
+ * @brief Handle one normalized 1-encoder 1-button input event.
+ * @param event Event kind (rotate / click / long press).
+ * @param accelStep Velocity-based step multiplier (>= 1) applied only to
+ *                  continuous parameter edits (ignored for discrete menus).
  */
+void handleEvent(Event event, int8_t accelStep = 1);
+
+/**
+ * @brief Periodic main-loop tick for live meter/tuner updates & ~30 fps pacing.
+ * @param nowMs Current system tick in milliseconds (HAL_GetTick).
+ */
+void tick(uint32_t nowMs);
+
+/** @brief Render the active screen into Display VRAM and queue transfer. */
 void render();
 
-/**
- * @brief Process a command from user input
- * @param cmd Command character ('D', 'A', 'E', 'R', etc.)
- */
-void processCommand(char cmd);
-
-/**
- * @brief Request UI re-render
- */
+/** @brief Request an immediate UI redraw on the next loop pass. */
 inline void requestRender() { isRenderNeeded = true; }
 } // namespace UI

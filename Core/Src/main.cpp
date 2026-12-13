@@ -21,11 +21,13 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
+#include "audio_meter.hpp"
 #include "audio_pipeline.hpp"
 #include "audio_system.hpp"
 #include "display_engine.hpp"
 #include "effects_chain.hpp"
 #include "link_sync.hpp"
+#include "pitch_tuner.hpp"
 #include "tusb.h"
 #include "ui_controller.hpp"
 #include "ui_input_manager.hpp"
@@ -127,10 +129,10 @@ int main(void)
 {
 
   /* USER CODE BEGIN 1 */
-  // Initialize effects chain
+  // Initialize effects chain, meter, tuner, and UI
   FX::initializeChain();
-
-  // Initialize UI
+  AudioMeter::initialize();
+  PitchTuner::initialize();
   UI::initialize();
   /* USER CODE END 1 */
 
@@ -213,8 +215,8 @@ int main(void)
   /* Initialize USER push-button, will be used to trigger an interrupt each time it's pressed.*/
   BSP_PB_Init(BUTTON_USER, BUTTON_MODE_EXTI);
 
-  /* Initialize COM1 port (115200, 8 bits (7-bit data + 1 stop bit), no parity */
-  BspCOMInit.BaudRate   = 115200;
+  /* Initialize COM1 port (2 Mbps ST-LINK V3 VCP for low-latency color sim) */
+  BspCOMInit.BaudRate   = 2000000;
   BspCOMInit.WordLength = COM_WORDLENGTH_8B;
   BspCOMInit.StopBits   = COM_STOPBITS_1;
   BspCOMInit.Parity     = COM_PARITY_NONE;
@@ -655,6 +657,7 @@ void HAL_UART_TxCpltCallback(UART_HandleTypeDef *huart) {
 
 void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart) {
   Display::onUartError(huart);
+  UiInput::onUartError(huart);
 }
 
 void BSP_PB_Callback(Button_TypeDef Button) {

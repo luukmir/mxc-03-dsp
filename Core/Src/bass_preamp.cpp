@@ -1,19 +1,61 @@
-/*
- * bass_preamp.cpp
- *
- *  Created on: Mar 11, 2026
- *      Author: RuK3k
+/**
+ * @file bass_preamp.cpp
+ * @brief Bass preamp effect implementation with self-describing UI parameters.
  */
 
 #include "bass_preamp.hpp"
 #include "audio_system.hpp"
 #include <cmath>
 
+EffectParamDesc BassPreAmp::paramDesc(size_t index) const {
+  switch (index) {
+  case 0U:
+    return EffectParamDesc{"BASS", "dB", 0.0f, EffectorSpecs::kMaxBoostDB, 1.0f,
+                           0U};
+  case 1U:
+    return EffectParamDesc{"TREB", "dB", 0.0f, EffectorSpecs::kMaxBoostDB, 1.0f,
+                           0U};
+  case 2U:
+    return EffectParamDesc{"VOL", "%", 0.0f, 150.0f, 5.0f, 0U};
+  default:
+    return Effector::paramDesc(index);
+  }
+}
+
+float32_t BassPreAmp::getParam(size_t index) const {
+  switch (index) {
+  case 0U:
+    return rawBass_.load(std::memory_order_relaxed) * EffectorSpecs::kMaxBoostDB;
+  case 1U:
+    return rawTreble_.load(std::memory_order_relaxed) *
+           EffectorSpecs::kMaxBoostDB;
+  case 2U:
+    return rawVolume_.load(std::memory_order_relaxed) * 100.0f;
+  default:
+    return 0.0f;
+  }
+}
+
+void BassPreAmp::setParam(size_t index, float32_t value) {
+  switch (index) {
+  case 0U:
+    setBass(value / EffectorSpecs::kMaxBoostDB);
+    break;
+  case 1U:
+    setTreble(value / EffectorSpecs::kMaxBoostDB);
+    break;
+  case 2U:
+    setVolume(value / 100.0f);
+    break;
+  default:
+    break;
+  }
+}
+
 void BassPreAmp::process(float32_t *pLeft, float32_t *pRight,
                          uint32_t numFrames) {
-  if (needsUpdate_) {
+  if (needsUpdate_.exchange(false, std::memory_order_acquire)) {
     updateCoeffs();
-    needsUpdate_ = false;
   }
 
   arm_biquad_cascade_df1_f32(&bassL_, pLeft, pLeft, numFrames);
@@ -21,18 +63,21 @@ void BassPreAmp::process(float32_t *pLeft, float32_t *pRight,
   arm_biquad_cascade_df1_f32(&trebleL_, pLeft, pLeft, numFrames);
   arm_biquad_cascade_df1_f32(&trebleR_, pRight, pRight, numFrames);
 
-  for (uint32_t i = 0; i < numFrames; ++i) {
-    pLeft[i] *= rawVolume_;
-    pRight[i] *= rawVolume_;
+  const float32_t vol{rawVolume_.load(std::memory_order_relaxed)};
+  for (uint32_t i = 0U; i < numFrames; ++i) {
+    pLeft[i] *= vol;
+    pRight[i] *= vol;
   }
 }
 
 void BassPreAmp::updateCoeffs() {
+  const float32_t bass{rawBass_.load(std::memory_order_relaxed)};
+  const float32_t treble{rawTreble_.load(std::memory_order_relaxed)};
   calcLowShelf(coeffsBass_.data(), sampleRate_, EffectorSpecs::kBassFrequency,
-               EffectorSpecs::kBassQ, rawBass_ * EffectorSpecs::kMaxBoostDB);
+               EffectorSpecs::kBassQ, bass * EffectorSpecs::kMaxBoostDB);
   calcHighShelf(coeffsTreble_.data(), sampleRate_,
                 EffectorSpecs::kTrebleFrequency, EffectorSpecs::kTrebleQ,
-                rawTreble_ * EffectorSpecs::kMaxBoostDB);
+                treble * EffectorSpecs::kMaxBoostDB);
 }
 
 void BassPreAmp::calcLowShelf(float *coeffs, float fs, float f0, float Q,
@@ -52,8 +97,6 @@ void BassPreAmp::calcLowShelf(float *coeffs, float fs, float f0, float Q,
   const float32_t a1{-2.0f * ((A - 1.0f) + (A + 1.0f) * cosW0)};
   const float32_t a2{(A + 1.0f) + (A - 1.0f) * cosW0 - beta};
 
-  // BiQuad filter difference equation:
-  // a0*y[n] + a1*y[n-1] + a2*y[n-2] = b0*x[n] + b1*x[n-1] + b2*x[n-2]
   const float32_t invA0{1.0f / a0};
   coeffs[0] = b0 * invA0;
   coeffs[1] = b1 * invA0;
@@ -79,8 +122,6 @@ void BassPreAmp::calcHighShelf(float *coeffs, float fs, float f0, float Q,
   const float32_t a1{2.0f * ((A - 1.0f) - (A + 1.0f) * cosW0)};
   const float32_t a2{(A + 1.0f) - (A - 1.0f) * cosW0 - beta};
 
-  // BiQuad filter difference equation:
-  // a0*y[n] + a1*y[n-1] + a2*y[n-2] = b0*x[n] + b1*x[n-1] + b2*x[n-2]
   const float32_t invA0{1.0f / a0};
   coeffs[0] = b0 * invA0;
   coeffs[1] = b1 * invA0;
