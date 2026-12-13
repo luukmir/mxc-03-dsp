@@ -11,7 +11,6 @@
 #include "fx/effects_chain.hpp"
 #include "settings_storage.hpp"
 #include "ui/display_engine.hpp"
-#include "usb/usb_audio_app.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -154,7 +153,6 @@ struct ControllerState {
   uint8_t prevCpuLoadPct{0U};
   bool prevFxSleeping{false};
   bool prevAnyClipping{false};
-  bool prevMicStreaming{false};
   bool prevToastActive{false};
 };
 
@@ -600,10 +598,6 @@ void renderHeader() {
     badgeFg = Color::White;
   } else if (AudioMeter::isAnyClipping()) {
     std::snprintf(badge, sizeof(badge), "CLIP");
-    badgeBg = Color::Red;
-    badgeFg = Color::White;
-  } else if (UsbAudio::isMicStreaming()) {
-    std::snprintf(badge, sizeof(badge), "REC");
     badgeBg = Color::Red;
     badgeFg = Color::White;
   } else if (uiState.activeTab == Tab::Fx) {
@@ -1434,7 +1428,6 @@ void tick(uint32_t nowMs) {
   const Tab viewTab{uiState.isTabSelect ? uiState.highlightedTab
                                         : uiState.activeTab};
   const bool anyClip{AudioMeter::isAnyClipping()};
-  const bool micStream{UsbAudio::isMicStreaming()};
   const bool masterToast{
       uiState.masterToastUntilMs != 0U &&
       static_cast<int32_t>(uiState.masterToastUntilMs - nowMs) > 0};
@@ -1452,10 +1445,8 @@ void tick(uint32_t nowMs) {
                          dspLimitToast};
 
   if (anyClip != uiState.prevAnyClipping ||
-      micStream != uiState.prevMicStreaming ||
       toastActive != uiState.prevToastActive) {
     uiState.prevAnyClipping = anyClip;
-    uiState.prevMicStreaming = micStream;
     uiState.prevToastActive = toastActive;
     isRenderNeeded = true;
   }
