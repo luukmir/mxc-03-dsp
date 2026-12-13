@@ -50,6 +50,7 @@ bool isF411ReadyAsserted(const ChannelBinding &b) {
 
 void clearLockState(const ChannelBinding &b) {
   b.state->stableBlocks = 0U;
+  b.state->readyWaitBlocks = 0U;
   b.state->readyAsserted = 0U;
   b.state->lockAcquired = 0U;
   b.state->fadeFrameIndex = 0U;
@@ -150,9 +151,16 @@ void onBlockReceived(Channel ch, uint32_t start) {
     // Wait until F411 has switched out of the dummy sync pattern completely
     // so no dummy DC samples leak into the fade-in start.
     if (!hasAnyDummyPatternPair(b, start)) {
+      b.state->readyWaitBlocks = 0U;
       b.state->fadeFrameIndex = 0U;
       b.state->fadeActive = 1U;
       b.state->lockAcquired = 1U;
+    } else {
+      ++b.state->readyWaitBlocks;
+      if (b.state->readyWaitBlocks >= ReadyDrainTimeoutBlocks) {
+        // Recover cleanly if peer missed READY edge during reset/hotplug.
+        clearLockState(b);
+      }
     }
     return;
   }

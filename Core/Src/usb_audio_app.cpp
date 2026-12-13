@@ -73,6 +73,10 @@ uint32_t currentSampleRate{MXC_USB_AUDIO_SAMPLE_RATE};
 
 std::atomic<bool> spkStreaming{false};
 std::atomic<bool> micStreaming{false};
+uint8_t activeSpkAlt{0U};
+uint8_t activeMicAlt{0U};
+uint8_t suspendedSpkAlt{0U};
+uint8_t suspendedMicAlt{0U};
 
 // Precomputed linear gains updated in Thread mode (EP0 control) and read in
 // Priority-2 BDMA audio ISR (32-bit aligned single-instruction VLDR/VSTR).
@@ -135,6 +139,13 @@ void syncDebugMirror() {
   gUsbAudioDbg.currentSampleRate = currentSampleRate;
 }
 
+void resetFeatureStates() {
+  spkFeature = FeatureUnitState{};
+  micFeature = FeatureUnitState{};
+  updateFeatureGains();
+  syncDebugMirror();
+}
+
 void recordUnsupported(uint8_t entityOrEp, uint8_t ctrlSel, uint8_t bRequest) {
   ++gUsbAudioDbg.ctrlUnsupportedCnt;
   gUsbAudioDbg.lastUnsupportedEntity = entityOrEp;
@@ -169,6 +180,7 @@ void stopSpeakerStream() {
   gUsbAudioDbg.spkAlt = 0U;
   gUsbAudioDbg.rxAvailFrames = 0U;
   gUsbAudioDbg.fbTrimQ16 = 0;
+  activeSpkAlt = 0U;
 }
 
 void startSpeakerStream(uint8_t alt) {
@@ -181,6 +193,7 @@ void startSpeakerStream(uint8_t alt) {
 
   tud_audio_fb_set(FeedbackNominalQ16);
 
+  activeSpkAlt = alt;
   gUsbAudioDbg.spkAlt = alt;
   gUsbAudioDbg.rxAvailFrames = 0U;
   gUsbAudioDbg.rxOverrunCnt = 0U;
@@ -196,6 +209,7 @@ void stopMicStream() {
   __DMB();
   mainUSBTxBuffer.reset();
 
+  activeMicAlt = 0U;
   gUsbAudioDbg.micAlt = 0U;
   gUsbAudioDbg.txAvailFrames = 0U;
   gUsbAudioDbg.txLastPacketBytes = 0U;
@@ -207,6 +221,7 @@ void startMicStream(uint8_t alt) {
   mainUSBTxBuffer.reset();
   mainUSBTxBuffer.clearStats();
 
+  activeMicAlt = alt;
   gUsbAudioDbg.micAlt = alt;
   gUsbAudioDbg.txAvailFrames = 0U;
   gUsbAudioDbg.txOverrunCnt = 0U;
@@ -298,8 +313,9 @@ void updateFeedbackOnRxPacket() {
 bool handleFeatureUnitGet(uint8_t rhport,
                           tusb_control_request_t const *pRequest,
                           FeatureUnitState &fu) {
-  const uint8_t channelNum = TU_U16_LOW(pRequest->wValue);
+  const uint8_t rawChannel = TU_U16_LOW(pRequest->wValue);
   const uint8_t ctrlSel = TU_U16_HIGH(pRequest->wValue);
+  const uint8_t channelNum = (rawChannel == 0xFFU) ? 0U : rawChannel;
 
   if (channelNum >= ChannelCountWithMaster) {
     return false;
@@ -351,8 +367,9 @@ bool handleFeatureUnitGet(uint8_t rhport,
 
 bool handleFeatureUnitSet(tusb_control_request_t const *pRequest,
                           uint8_t const *pBuff, FeatureUnitState &fu) {
-  const uint8_t channelNum = TU_U16_LOW(pRequest->wValue);
+  const uint8_t rawChannel = TU_U16_LOW(pRequest->wValue);
   const uint8_t ctrlSel = TU_U16_HIGH(pRequest->wValue);
+  const uint8_t channelNum = (rawChannel == 0xFFU) ? 0U : rawChannel;
 
   if (channelNum >= ChannelCountWithMaster ||
       pRequest->bRequest != AUDIO10_CS_REQ_SET_CUR) {
@@ -365,6 +382,10 @@ bool handleFeatureUnitSet(tusb_control_request_t const *pRequest,
       return false;
     }
     fu.mute[channelNum] = (pBuff[0] != 0U) ? 1U : 0U;
+    if (rawChannel == 0xFFU) {
+      fu.mute[1] = 0U;
+      fu.mute[2] = 0U;
+    }
     updateFeatureGains();
     syncDebugMirror();
     return true;
@@ -375,6 +396,10 @@ bool handleFeatureUnitSet(tusb_control_request_t const *pRequest,
     }
     fu.volumeDb256[channelNum] =
         clampVolumeDb256(static_cast<int16_t>(tu_unaligned_read16(pBuff)));
+    if (rawChannel == 0xFFU) {
+      fu.volumeDb256[1] = 0;
+      fu.volumeDb256[2] = 0;
+    }
     updateFeatureGains();
     syncDebugMirror();
     return true;
@@ -425,26 +450,48 @@ void processSpeakerBlock(int16_t *outInterleaved, uint32_t numFrames) {
 extern "C" {
 
 void tud_mount_cb(void) {
+  suspendedSpkAlt = 0U;
+  suspendedMicAlt = 0U;
+  resetFeatureStates();
   gUsbAudioDbg.mounted = 1U;
   gUsbAudioDbg.suspended = 0U;
   ++gUsbAudioDbg.mountCnt;
 }
 
 void tud_umount_cb(void) {
+  suspendedSpkAlt = 0U;
+  suspendedMicAlt = 0U;
   stopSpeakerStream();
   stopMicStream();
+  resetFeatureStates();
   gUsbAudioDbg.mounted = 0U;
   ++gUsbAudioDbg.umountCnt;
 }
 
 void tud_suspend_cb(bool remote_wakeup_en) {
   (void)remote_wakeup_en;
+  // Remember active alternate settings so Resume works even if the host does
+  // not re-issue SET_INTERFACE(1, 1) after USB Selective Suspend / sleep.
+  suspendedSpkAlt = activeSpkAlt;
+  suspendedMicAlt = activeMicAlt;
   stopSpeakerStream();
   stopMicStream();
   gUsbAudioDbg.suspended = 1U;
 }
 
-void tud_resume_cb(void) { gUsbAudioDbg.suspended = 0U; }
+void tud_resume_cb(void) {
+  gUsbAudioDbg.suspended = 0U;
+  if (suspendedSpkAlt != 0U) {
+    const uint8_t alt = suspendedSpkAlt;
+    suspendedSpkAlt = 0U;
+    startSpeakerStream(alt);
+  }
+  if (suspendedMicAlt != 0U) {
+    const uint8_t alt = suspendedMicAlt;
+    suspendedMicAlt = 0U;
+    startMicStream(alt);
+  }
+}
 
 bool tud_audio_set_itf_cb(uint8_t rhport,
                           tusb_control_request_t const *p_request) {
@@ -454,12 +501,14 @@ bool tud_audio_set_itf_cb(uint8_t rhport,
 
   ++gUsbAudioDbg.setItfCnt;
   if (itf == ITF_NUM_AUDIO_STREAMING_SPK) {
+    suspendedSpkAlt = 0U;
     if (alt != 0U) {
       startSpeakerStream(alt);
     } else {
       stopSpeakerStream();
     }
   } else if (itf == ITF_NUM_AUDIO_STREAMING_MIC) {
+    suspendedMicAlt = 0U;
     if (alt != 0U) {
       startMicStream(alt);
     } else {
@@ -588,6 +637,14 @@ bool tud_audio_fb_done_isr(uint8_t func_id, bool success) {
   // Once confirmed that the host never polls Feedback EP 0x81 (e.g. Switch),
   // stop re-arming ep_fb to eliminate useless DWC2 IISOIXFR retries/disables.
   return !mainUsbResampler.isFeedbackPollDisabled();
+}
+
+void dcd_dwc2_iso_out_incomplete_cb(uint8_t rhport, uint8_t epnum) {
+  (void)rhport;
+  if (epnum == (EPNUM_AUDIO_OUT & 0x0FU) &&
+      spkStreaming.load(std::memory_order_acquire)) {
+    mainUsbResampler.onUsbIsoOutIncomplete();
+  }
 }
 
 bool tud_audio_rx_done_isr(uint8_t rhport, uint16_t n_bytes_received,

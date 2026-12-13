@@ -17,6 +17,7 @@ enum class Channel : uint8_t { Front = 0U, Rear = 1U, Count = 2U };
 constexpr uint16_t DummyPatternLeft{0x96A5};
 constexpr uint16_t DummyPatternRight{0x5A69};
 constexpr uint32_t StableBlocksRequired{8};
+constexpr uint32_t ReadyDrainTimeoutBlocks{64};
 constexpr uint32_t LockCheckWords{32};
 constexpr uint32_t UsbFadeInFrames{AudioConfig::SampleRate / 50U};
 constexpr uint32_t FrontUsbFadeInFrames{UsbFadeInFrames};
@@ -24,6 +25,7 @@ constexpr uint32_t FrontUsbFadeInFrames{UsbFadeInFrames};
 /** @brief Runtime LinkSync state (visible to debugger Live Expressions). */
 struct State {
   volatile uint32_t stableBlocks{0U};
+  volatile uint32_t readyWaitBlocks{0U};
   volatile uint32_t readyAsserted{0U};
   volatile uint32_t lockAcquired{0U};
   volatile uint32_t f411ReadyWasAsserted{0U};

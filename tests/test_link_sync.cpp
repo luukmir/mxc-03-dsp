@@ -190,3 +190,36 @@ TEST_CASE(linksync_rear_channel_operates_independently_of_front) {
   CHECK(MockHal::h723ReadyOut() == GPIO_PIN_SET);
   CHECK(frontUSBRxBuffer[0] == 0x1111);
 }
+
+TEST_CASE(linksync_ready_drain_timeout_recovers_cleanly) {
+  MockHal::reset();
+  frontUSBRxBuffer.fill(0);
+  LinkSync::initialize();
+  MockHal::f411ReadyIn() = GPIO_PIN_SET;
+  LinkSync::syncInitialReadyState();
+
+  fillFrontHalf(0U, LinkSync::DummyPatternLeft, LinkSync::DummyPatternRight);
+  for (uint32_t i = 0U; i < LinkSync::StableBlocksRequired; ++i) {
+    LinkSync::onFrontUsbBlockReceived(0U);
+  }
+  CHECK(MockHal::h723ReadyOut() == GPIO_PIN_SET);
+  CHECK(!LinkSync::isFrontUsbLocked());
+
+  // If peer misses READY edge and keeps sending dummy pattern for 64 blocks,
+  // H723 must drop READY and restart handshake rather than deadlocking.
+  for (uint32_t i = 0U; i < LinkSync::ReadyDrainTimeoutBlocks; ++i) {
+    LinkSync::onFrontUsbBlockReceived(0U);
+  }
+  CHECK(MockHal::h723ReadyOut() == GPIO_PIN_RESET);
+  CHECK(!LinkSync::isFrontUsbLocked());
+  CHECK(LinkSync::gFrontState.readyAsserted == 0U);
+
+  // Subsequent normal handshake must lock cleanly.
+  for (uint32_t i = 0U; i < LinkSync::StableBlocksRequired; ++i) {
+    LinkSync::onFrontUsbBlockReceived(0U);
+  }
+  CHECK(MockHal::h723ReadyOut() == GPIO_PIN_SET);
+  fillFrontHalf(0U, 0x2468U, 0x1357U);
+  LinkSync::onFrontUsbBlockReceived(0U);
+  CHECK(LinkSync::isFrontUsbLocked());
+}

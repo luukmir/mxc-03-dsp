@@ -19,6 +19,47 @@ namespace {
 std::atomic<RecordSource> currentRecordSource{RecordSource::AdcPostFx};
 std::atomic<InputMode> currentInputMode{InputMode::Mono};
 
+constexpr uint32_t DisconnectFadeFrames{192U}; // 4 ms @ 48 kHz
+
+struct DisconnectFadeTail {
+  float32_t lastL{0.0f};
+  float32_t lastR{0.0f};
+  uint32_t remaining{0U};
+
+  void track(float32_t sampleL, float32_t sampleR) {
+    lastL = sampleL;
+    lastR = sampleR;
+    remaining = DisconnectFadeFrames;
+  }
+
+  void mixTail(uint32_t numFrames) {
+    if (remaining == 0U) {
+      return;
+    }
+    if (lastL == 0.0f && lastR == 0.0f) {
+      remaining = 0U;
+      return;
+    }
+
+    constexpr float32_t InvFade{
+        1.0f / static_cast<float32_t>(DisconnectFadeFrames)};
+    for (uint32_t j = 0U; j < numFrames && remaining > 0U; ++j) {
+      --remaining;
+      const float32_t gain{static_cast<float32_t>(remaining) * InvFade};
+      Mixer::chLeft[j] += lastL * gain;
+      Mixer::chRight[j] += lastR * gain;
+    }
+    if (remaining == 0U) {
+      lastL = 0.0f;
+      lastR = 0.0f;
+    }
+  }
+};
+
+DisconnectFadeTail mainUsbFadeTail{};
+DisconnectFadeTail frontUsbFadeTail{};
+DisconnectFadeTail rearUsbFadeTail{};
+
 void processADCStereoInput(uint32_t start, uint32_t numFrames,
                            bool tunerMuted) {
   const float32_t gain{tunerMuted ? 0.0f : Mixer::param.gainADCLeft};
@@ -85,6 +126,7 @@ void processADCMonoRightChannelInput(uint32_t start, uint32_t numFrames,
 
 void mixMainUSBAudio(uint32_t numFrames) {
   if (!UsbAudio::isSpeakerStreaming()) {
+    mainUsbFadeTail.mixTail(numFrames);
     return;
   }
 
@@ -99,10 +141,13 @@ void mixMainUSBAudio(uint32_t numFrames) {
   const float32_t gainRight{Mixer::param.gainMainUSB *
                             UsbAudio::getSpeakerGainRight()};
   if (gainLeft == 0.0f && gainRight == 0.0f) {
+    mainUsbFadeTail.mixTail(numFrames);
     return;
   }
 
   float32_t peak{0.0f};
+  float32_t endL{0.0f};
+  float32_t endR{0.0f};
   for (uint32_t j = 0U; j < numFrames; ++j) {
     const float32_t usbLeft{static_cast<float32_t>(usbTemp[j * 2U]) *
                             Audio::Convert::Int16ToFloat * gainLeft};
@@ -116,16 +161,22 @@ void mixMainUSBAudio(uint32_t numFrames) {
     }
     Mixer::chLeft[j] += usbLeft;
     Mixer::chRight[j] += usbRight;
+    endL = usbLeft;
+    endR = usbRight;
   }
+  mainUsbFadeTail.track(endL, endR);
   AudioMeter::submitBlockPeak(AudioMeter::Channel::UsbMain, peak);
 }
 
 void mixFrontUSBAudio(uint32_t start, uint32_t numFrames) {
   if (!LinkSync::isFrontUsbLocked()) {
+    frontUsbFadeTail.mixTail(numFrames);
     return;
   }
 
   float32_t peak{0.0f};
+  float32_t endL{0.0f};
+  float32_t endR{0.0f};
   for (uint32_t i = start, j = 0U; j < numFrames; ++j, i += 2U) {
     const int16_t usbLeftRaw{
         static_cast<int16_t>(frontUSBRxBuffer[i] & 0xFFFF)};
@@ -146,16 +197,22 @@ void mixFrontUSBAudio(uint32_t start, uint32_t numFrames) {
 
     Mixer::chLeft[j] += usbLeft;
     Mixer::chRight[j] += usbRight;
+    endL = usbLeft;
+    endR = usbRight;
   }
+  frontUsbFadeTail.track(endL, endR);
   AudioMeter::submitBlockPeak(AudioMeter::Channel::UsbFront, peak);
 }
 
 void mixRearUSBAudio(uint32_t start, uint32_t numFrames) {
   if (!LinkSync::isRearUsbLocked()) {
+    rearUsbFadeTail.mixTail(numFrames);
     return;
   }
 
   float32_t peak{0.0f};
+  float32_t endL{0.0f};
+  float32_t endR{0.0f};
   for (uint32_t i = start, j = 0U; j < numFrames; ++j, i += 2U) {
     const int16_t usbLeftRaw{static_cast<int16_t>(rearUSBRxBuffer[i] & 0xFFFF)};
     const int16_t usbRightRaw{
@@ -175,7 +232,10 @@ void mixRearUSBAudio(uint32_t start, uint32_t numFrames) {
 
     Mixer::chLeft[j] += usbLeft;
     Mixer::chRight[j] += usbRight;
+    endL = usbLeft;
+    endR = usbRight;
   }
+  rearUsbFadeTail.track(endL, endR);
   AudioMeter::submitBlockPeak(AudioMeter::Channel::UsbRear, peak);
 }
 

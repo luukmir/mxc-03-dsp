@@ -18,6 +18,12 @@
 #include <cstddef>
 #include <cstdint>
 
+#if defined(__arm__) && defined(__GNUC__) && !defined(__clang__)
+#define ASRC_CTRL_HOT_FN __attribute__((optimize("O2")))
+#else
+#define ASRC_CTRL_HOT_FN
+#endif
+
 namespace AudioResampler {
 
 /** @brief Operating mode of the USB-to-I2S clock synchronization controller. */
@@ -123,8 +129,9 @@ public:
    * @param numFrames Number of stereo output frames to generate (e.g. 48).
    */
   template <size_t RingSize>
-  void processBlock(AudioRingBuffer<int16_t, RingSize> &rxBuffer,
-                    int16_t *outInterleaved, uint32_t numFrames) {
+  ASRC_CTRL_HOT_FN void
+  processBlock(AudioRingBuffer<int16_t, RingSize> &rxBuffer,
+               int16_t *outInterleaved, uint32_t numFrames) {
     constexpr int32_t TargetFrames{static_cast<int32_t>(RingSize / 4U)};
 
     syncResetIfRequested();
@@ -140,14 +147,19 @@ public:
 
     // Wait for ring buffer pre-fill threshold (Size / 2 samples = TargetFrames).
     if (!rxBuffer.getIsReady() && availFrames < TargetFrames) {
-      for (uint32_t i = 0U; i < numFrames * 2U; ++i) {
-        outInterleaved[i] = 0;
+      if (wasStreamingAudio_) {
+        // Host paused packet delivery (Alt 1 kept open) -> clear FIR history,
+        // prevent PI integrator windup, and prepare clickless fade-out/in.
+        onUnderrunPause();
       }
+      renderFadeOutTail(outInterleaved, numFrames);
       updateDebug(rxPkts, fbAcks, fbIncs, outIncs, availFrames, errFrames,
                   rxBuffer.getOverrunCount(), rxBuffer.getUnderrunCount());
       return;
     }
 
+    wasStreamingAudio_ = true;
+    fadeOutRemaining_ = 0U;
     updateMode(rxPkts, fbAcks, errFrames);
 
     if (mode_ == SyncMode::AsrcNoFbPoll || mode_ == SyncMode::AsrcFbIgnored) {
@@ -158,6 +170,15 @@ public:
       phase_ = 0.0f;
       integrator_ = 0.0f;
       renderBypassBlock(rxBuffer, outInterleaved, numFrames);
+    }
+
+    if (resumeFadeRemaining_ > 0U) {
+      applyResumeFadeIn(outInterleaved, numFrames);
+    }
+
+    if (numFrames > 0U) {
+      lastOutL_ = outInterleaved[(numFrames - 1U) * 2U];
+      lastOutR_ = outInterleaved[(numFrames - 1U) * 2U + 1U];
     }
 
     const int32_t postAvail =
@@ -188,6 +209,9 @@ private:
 
   void syncResetIfRequested();
   void clearInternalState();
+  void onUnderrunPause();
+  void renderFadeOutTail(int16_t *outInterleaved, uint32_t numFrames);
+  void applyResumeFadeIn(int16_t *outInterleaved, uint32_t numFrames);
   void updateMode(uint32_t rxPkts, uint32_t fbAcks, int32_t errFrames);
   void updatePiRatio(int32_t errFrames);
   void pushHistoryFrame(int16_t left, int16_t right);
@@ -197,10 +221,12 @@ private:
                    uint32_t overruns, uint32_t underruns);
 
   static constexpr uint32_t MaxBatchInputFrames{64U};
+  static constexpr uint32_t PauseFadeFrames{192U}; // 4 ms @ 48 kHz
 
   template <size_t RingSize>
-  void renderBypassBlock(AudioRingBuffer<int16_t, RingSize> &rxBuffer,
-                         int16_t *outInterleaved, uint32_t numFrames) {
+  ASRC_CTRL_HOT_FN void
+  renderBypassBlock(AudioRingBuffer<int16_t, RingSize> &rxBuffer,
+                    int16_t *outInterleaved, uint32_t numFrames) {
     int16_t inBuf[MaxBatchInputFrames * 2U];
     const uint32_t frames =
         (numFrames <= MaxBatchInputFrames) ? numFrames : MaxBatchInputFrames;
@@ -219,8 +245,9 @@ private:
   }
 
   template <size_t RingSize>
-  void renderAsrcBlock(AudioRingBuffer<int16_t, RingSize> &rxBuffer,
-                       int16_t *outInterleaved, uint32_t numFrames) {
+  ASRC_CTRL_HOT_FN void
+  renderAsrcBlock(AudioRingBuffer<int16_t, RingSize> &rxBuffer,
+                  int16_t *outInterleaved, uint32_t numFrames) {
     // Pre-calculate exact input frames consumed in this block so we perform
     // only ONE atomic SPSC read() instead of 48 per-frame calls.
     float simPhase = phase_;
@@ -283,6 +310,11 @@ private:
   size_t histWr_{0U};
   float histL_[Kernel::HistorySize]{};
   float histR_[Kernel::HistorySize]{};
+  bool wasStreamingAudio_{false};
+  uint32_t fadeOutRemaining_{0U};
+  uint32_t resumeFadeRemaining_{0U};
+  int16_t lastOutL_{0};
+  int16_t lastOutR_{0};
 };
 
 } // namespace AudioResampler
