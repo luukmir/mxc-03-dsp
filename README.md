@@ -38,46 +38,46 @@
 flowchart LR
     subgraph Inputs["入力 (8ch / 4 系統)"]
         IN_ADC["1. 楽器入力 (外部 ADC: In 1 / In 2)"]
-        IN_MAIN["2. Main USB ホスト (PC / Mac / Console)"]
-        IN_FRONT["3. Front USB ホスト (スマホ / Console)"]
-        IN_REAR["4. Rear USB ホスト (増設機器)"]
+        IN_MAIN["2. Main USB ホスト (PC / Mac / コンソール)"]
+        IN_FRONT["3. Front USB ホスト (モバイル / コンソール)"]
+        IN_REAR["4. Rear USB ホスト (モバイル / コンソール)"]
     end
 
-    subgraph Bridges["サブ USB-I2S ブリッジ (F411 x 2台 / 1台1USB)"]
-        F4_FRONT["F411 Bridge #1 (mxc-03-usb-bridge) — UAC1.0 Async → I2S Slave TX"]
-        F4_REAR["F411 Bridge #2 (mxc-03-usb-bridge) — UAC1.0 Async → I2S Slave TX"]
+    subgraph Bridges["サブ USB-I2S ブリッジ (F411 x 2台)"]
+        F4_FRONT["F411 #1 (UAC1.0 Async + ASRC → I2S TX)"]
+        F4_REAR["F411 #2 (UAC1.0 Async + ASRC → I2S TX)"]
     end
 
     subgraph H723["メイン機: mxc-03-dsp (STM32H723ZG @ 550 MHz)"]
         SAI4A["SAI4_A (Master RX / 48kHz クロック親)"]
+        USB_RX["USB_OTG_HS RX (UAC1.0 OUT + Feedback)"]
         FX["FX Chain (BassPreAmp / AutoWah)"]
-        USB_RX["USB_OTG_HS RX (TinyUSB UAC 1.0 OUT + TIM4 Feedback)"]
-        RB_RX["mainUSBRxBuffer + AudioResampler (ASRC / 自動判別)"]
+        RB_RX["mainUSBRxBuffer + AudioResampler (ASRC)"]
         SAI1A["SAI1_A (Slave RX + LinkSync)"]
         SAI1B["SAI1_B (Slave RX + LinkSync)"]
-        MIX["8ch 入力デジタルミキサー & Master (float32 / 1ms / 出力クランプ)"]
-        SAI4B["SAI4_B (Slave TX, 32bit)"]
+        MIX["8ch 入力デジタルミキサー & Master (float32)"]
         RB_TX["mainUSBTxBuffer (Lock-Free SPSC)"]
-        USB_TX["USB_OTG_HS TX (TinyUSB UAC 1.0 Mic IN / 47-49f 動的制御)"]
-        UI["UI / 入力制御 (TIM3 + Button + USART3 IT)"]
+        USB_TX["USB_OTG_HS TX (UAC1.0 Mic IN / 47-49f)"]
+        SAI4B["SAI4_B (Slave TX / I2S 32bit)"]
+        UI["UI / 入力制御 (TIM3 + Button + USART3)"]
     end
 
     subgraph Outputs["出力"]
-        OUT_DAC["外部 DAC / モニター出力 (MN)"]
         OUT_REC["Main USB 録音出力 (PC / Mac へ Mic IN)"]
-        OUT_OLED["1.47 in ST7789 IPS / PC Simulator (USART3 2Mbps)"]
+        OUT_DAC["外部 DAC / モニター出力 (MN)"]
+        OUT_OLED["1.47 in ST7789 IPS / PC Simulator"]
     end
 
-    IN_ADC -->|"I2S 32bit (直結)"| SAI4A --> FX --> MIX
-    IN_MAIN -->|"USB Audio OUT + Feedback (直結)"| USB_RX --> RB_RX --> MIX
-    IN_FRONT -->|"USB Audio + Feedback"| F4_FRONT -->|"I2S + LinkSync (SAI4クロック同期)"| SAI1A --> MIX
-    IN_REAR -->|"USB Audio + Feedback"| F4_REAR -->|"I2S + LinkSync (SAI4クロック同期)"| SAI1B --> MIX
+    IN_ADC -->|"I2S 32bit"| SAI4A --> FX --> MIX
+    IN_MAIN -->|"USB Audio OUT + FB"| USB_RX --> RB_RX --> MIX
+    IN_FRONT -->|"USB Audio + FB"| F4_FRONT -->|"I2S + LinkSync"| SAI1A --> MIX
+    IN_REAR -->|"USB Audio + FB"| F4_REAR -->|"I2S + LinkSync"| SAI1B --> MIX
 
-    FX -->|"Loopback OFF: AdcPostFx"| RB_TX
-    MIX -.->|"Loopback ON: MasterLoopback"| RB_TX
+    FX -->|"Loopback OFF"| RB_TX
+    MIX -.->|"Loopback ON"| RB_TX
     RB_TX --> USB_TX -->|"USB Audio IN"| OUT_REC
     MIX --> SAI4B -->|"I2S 32bit"| OUT_DAC
-    UI -->|"320x172 差分RLE 非同期送信 / コマンド受信"| OUT_OLED
+    UI -->|"320x172 差分RLE (2Mbps)"| OUT_OLED
 ```
 
 > ※ サブ機の F411 ブリッジ（`mxc-03-usb-bridge`）は **1 台につき USB ホスト 1 系統** を受け持つ構成（Front 用・Rear 用の計 2 台）で、Main USB と外部 ADC は H723 へ直結します。`SAI4_A` が生成するマスタークロック（MCLK / LRCLK 48 kHz / BCLK）を外部 ADC・外部 DAC・2 台の F411 へ分配し、全系統を単一クロックドメイン上で同期しています。
@@ -125,8 +125,8 @@ flowchart LR
 |---|---|---|---|
 | **ADC 入力 & マスタークロック** | `SAI4_Block_A` (Master RX) | `PE2` (`MCLK_A`), `PE4` (`FS_A`), `PE5` (`SCK_A`), `PE6` (`SD_A`) | 外部 ADC 受信＋全系への MCLK / LRCLK / BCLK 供給 |
 | **DAC 出力（モニター）** | `SAI4_Block_B` (Slave TX) | `PE3` (`SD_B`) | `SAI4_A` 同期でのステレオ 32-bit I2S 出力 |
-| **Front USB (F411) 受信** | `SAI1_Block_A` (Slave RX) | `PD6` (`SD_A`) | `SAI4` 外部同期での 16-bit extended I2S 受信 |
-| **Rear USB (増設) 受信** | `SAI1_Block_B` (Slave RX) | `PF6` (`SD_B`) | `SAI4` 外部同期での 16-bit extended I2S 受信 |
+| **Front USB (F411 #1) 受信** | `SAI1_Block_A` (Slave RX) | `PD6` (`SD_A`) | `SAI4` 外部同期での 16-bit extended I2S 受信 |
+| **Rear USB (F411 #2) 受信** | `SAI1_Block_B` (Slave RX) | `PF6` (`SD_B`) | `SAI4` 外部同期での 16-bit extended I2S 受信 |
 | **LinkSync ハンドシェイク (Front)** | `GPIO` | `PF7` (`H723_READY_OUT`), `PF8` (`F411_READY_IN`) | F411 #1 との同期状態通知（L:`0x96A5` / R:`0x5A69` パターン検出後に High） |
 | **LinkSync ハンドシェイク (Rear)** | `GPIO` | `PG1` (`H723_REAR_READY_OUT`), `PF9` (`F411_REAR_READY_IN`) | F411 #2 との同期状態通知（Front と同一プロトコルで独立制御） |
 | **USB Audio (Main)** | `USB_OTG_HS` (FS PHY) | `PA11` (`DM`), `PA12` (`DP`)（VBUS sensing OFF） | ホスト PC との UAC 1.0 Full-Duplex 非同期オーディオ通信 |
