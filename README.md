@@ -64,7 +64,7 @@ flowchart LR
     subgraph Outputs["出力"]
         OUT_DAC["外部 DAC / モニター出力 (MN)"]
         OUT_REC["Main USB 録音出力 (PC / Mac へ Mic IN)"]
-        OUT_OLED["1.47&quot; ST7789 IPS / PC Simulator (USART3 2Mbps)"]
+        OUT_OLED["1.47 in ST7789 IPS / PC Simulator (USART3 2Mbps)"]
     end
 
     IN_ADC -->|"I2S 32bit (直結)"| SAI4A --> FX --> MIX
