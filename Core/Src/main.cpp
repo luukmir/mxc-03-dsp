@@ -28,6 +28,7 @@
 #include "effects_chain.hpp"
 #include "link_sync.hpp"
 #include "pitch_tuner.hpp"
+#include "settings_storage.hpp"
 #include "tusb.h"
 #include "ui_controller.hpp"
 #include "ui_input_manager.hpp"
@@ -175,6 +176,10 @@ int main(void)
   auto *pADCRx{reinterpret_cast<uint8_t *>(ADCRxBuffer.data())};
   auto *pFrontUSBRx{reinterpret_cast<uint8_t *>(frontUSBRxBuffer.data())};
   auto *pRearUSBRx{reinterpret_cast<uint8_t *>(rearUSBRxBuffer.data())};
+
+  // Restore saved mixer/pipeline/FX/tuner settings from Flash Sector 7
+  // before audio DMA and initial UI render start.
+  SettingsStorage::loadAndApply();
 
   LinkSync::initialize();
 

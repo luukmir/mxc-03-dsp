@@ -43,12 +43,13 @@ _Min_Stack_Size = 0x400; /* required amount of stack */
 /* Specify the memory areas */
 MEMORY
 {
-  ITCMRAM (xrw)    : ORIGIN = 0x00000000,   LENGTH = 64K
-  DTCMRAM (xrw)    : ORIGIN = 0x20000000,   LENGTH = 128K
-  FLASH    (rx)    : ORIGIN = 0x08000000,   LENGTH = 1024K
-  RAM_D1  (xrw)    : ORIGIN = 0x24000000,   LENGTH = 320K
-  RAM_D2  (xrw)    : ORIGIN = 0x30000000,   LENGTH = 32K
-  RAM_D3  (xrw)    : ORIGIN = 0x38000000,   LENGTH = 16K
+  ITCMRAM   (xrw)  : ORIGIN = 0x00000000,   LENGTH = 64K
+  DTCMRAM   (xrw)  : ORIGIN = 0x20000000,   LENGTH = 128K
+  FLASH     (rx)   : ORIGIN = 0x08000000,   LENGTH = 896K  /* Sectors 0-6: Firmware */
+  FLASH_CFG (rx)   : ORIGIN = 0x080E0000,   LENGTH = 128K  /* Sector 7: SettingsStorage */
+  RAM_D1    (xrw)  : ORIGIN = 0x24000000,   LENGTH = 320K
+  RAM_D2    (xrw)  : ORIGIN = 0x30000000,   LENGTH = 32K
+  RAM_D3    (xrw)  : ORIGIN = 0x38000000,   LENGTH = 16K
 }
 
 /* Define output sections */

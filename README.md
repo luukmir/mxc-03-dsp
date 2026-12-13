@@ -27,7 +27,7 @@
    - 拡張可能な 5 スロット・エフェクトチェーン（抽象基底クラス `Effector`）を設計し、現在は **Bass Preamp（2 バンド・シェルフ EQ）** と **Auto-Wah（ステレオ対応エンベロープ追従フィルタ）** を実装しています。
 4. **1.47" カラー IPS (`320×172`) 向け 1 エンコーダ 1 ボタン UI と高速 PC シミュレータ**
    - 実機 **1.47" ST7789 IPS (`320×172`)** を見据えた 18 色インデックスカラー描画エンジン (`Display`, 55 KB VRAM) とピクセルグリッド設計の高精細フォント (`font_modern.hpp`) を搭載し、**`MIX` / `FX` / `TUNE` / `SYS`** の 4 タブを 1 エンコーダ＋1 ボタン（短押し／長押し・速度感応アクセラレーション付き）で操作できます。
-   - **6ch リアルタイムレベルメーター (`AudioMeter`)**（dB バリスティクス・ピークホールド・CLIP 警告・Mono/Stereo 入力切替）、**自己記述型 FX パラメータ編集**、**5 弦ベース `B0 (30.87 Hz)` 対応 YIN クロマチックチューナー (`PitchTuner`)** を統合しています。
+   - **6ch リアルタイムレベルメーター (`AudioMeter`)**（dB バリスティクス・ピークホールド・CLIP 警告・Mono/Stereo 入力切替）、**自己記述型 FX パラメータ編集**、**5 弦ベース `B0 (30.87 Hz)` 対応 YIN クロマチックチューナー (`PitchTuner`)**、および **内蔵 Flash 設定不揮発保存 (`SettingsStorage`, 3 秒デバウンス自動保存＋起動時コンパクション＋`Factory Reset`)** を統合しています。
    - PC 上の Python シミュレータ (`Simulation/oled_simulator.py`) とは `USART3` (`2 Mbps`) 上で **水平 Dirty Span ハイブリッド 1B/2B RLE 差分圧縮＋フレーム原子表示** によりテアリングなしでリアルタイム連動します。
 
 ---
@@ -93,7 +93,7 @@ flowchart LR
 | **システムクロック** | **550 MHz**（HSE Bypass 8 MHz → PLL1: M=4, N=275, P=1） |
 | **オーディオクロック** | **12.288 MHz**（本番設計値 PLL3: M=5, N=192, P=25, FRACN=0 → 256 × 48 kHz ※ Nucleo 検証用に `PLL3N=190, FRACN=6240` で校正中、`main.cpp` に戻し手順記載） |
 | **USB クロック** | 48 MHz（内蔵 HSI48 → `USB_OTG_HS` 内蔵 FS PHY 使用） |
-| **メモリ** | Flash 1 MB / ITCM 64 KB / DTCM 128 KB / RAM_D1 320 KB / RAM_D2 32 KB / RAM_D3 (`.sram4`) 16 KB |
+| **メモリ** | Flash 1 MB（ファームウェア `896 KB` Sector 0–6 ＋ 設定領域 `FLASH_CFG 128 KB` Sector 7 `0x080E0000`） / ITCM 64 KB / DTCM 128 KB / RAM_D1 320 KB / RAM_D2 32 KB / RAM_D3 (`.sram4`) 16 KB |
 | **開発言語・環境** | C++14（アプリ・DSP・UI・USB 制御）+ C11（HAL / TinyUSB）、STM32CubeIDE 1.17.0、GNU Tools for STM32 12.3 |
 | **DSP ライブラリ** | ARM CMSIS-DSP（`arm_biquad_cascade_df1_f32` 等） |
 | **USB スタック** | **TinyUSB v0.21.0**（Synopsys DWC2 ドライバ、ベアメタル `OPT_OS_NONE`、最小構成ベンダリング） |
@@ -113,6 +113,7 @@ flowchart LR
 | **エフェクトチェーン** | 最大 5 スロット（`FX::MaxChainCount = 5`）、スロット別バイパス対応（初期状態すべて BYPASS）、`EffectParamDesc` による自己記述パラメータ API・スレッドセーフ（atomic）更新<br/>- Slot 0: **BassPreAmp**（Low Shelf 60 Hz / High Shelf 4 kHz、最大 +18 dB、VOL 0–150%）<br/>- Slot 1: **AutoWah**（エンベロープ追従 Biquad、SENS / RESO / MIX / GAIN） |
 | **ミキサー系統** | Mono 時 6ch（`In 1` / `In 2` / `USB 1` / `USB 2` / `USB 3` / `Master`）、Stereo 時 5ch（`Stereo In` 結合 / `USB 1–3` / `Master`）、1% 刻み＋速度感応エンコーダ加速（`1x→2x→5x→10x`） |
 | **レベルメーター / チューナー** | `AudioMeter`（ISR ロックフリーピーク取得 → メインループ `-48..0 dB` 減衰・ピークホールド・CLIP ラッチ）<br/>`PitchTuner`（ADC ドライ音 8 倍デシメーション → 6 kHz メインループ YIN ピッチ検出、`B0 30.87 Hz` 対応、A4 基準 438–445 Hz、サイレントチューニング用 `MUTE/THRU` 切替） |
+| **設定の不揮発保存** | `SettingsStorage`（内蔵 Flash Sector 7 `0x080E0000` / 128 KB に 192 B CRC32 付きレコードをログ追記、最大 682 スロット）<br/>- ミキサー音量・Input Mode・Loopback・FX バイパス/パラメータ・Tuner A4/Mute を変更後 **3 秒静止で自動保存**（~0.3 ms、無変更スキップ）<br/>- 起動時（オーディオ DMA 開始前）に 600 スロット到達で自動コンパクション、`SYS` タブから 2 段階確認付き `Factory Reset` に対応 |
 
 ---
 
@@ -157,6 +158,7 @@ MXC-03/
 │   │   ├── display_engine.hpp      # 320x172 インデックスカラー描画・水平 Dirty Span RLE 転送
 │   │   ├── font5x7_ascii.hpp       # 5x7 ASCII ビットマップフォント (小バッジ用)
 │   │   ├── font_modern.hpp         # ピクセルグリッド設計高精細フォント (Small 9px / Medium 11px / Large 32px)
+│   │   ├── settings_storage.hpp    # 内蔵 Flash Sector 7 (CRC32 + 3秒オートセーブ + 起動時コンパクション)
 │   │   ├── ui_controller.hpp       # 4タブ UI ステートマシン (MIX / FX / TUNE / SYS)
 │   │   └── ui_input_manager.hpp    # TIM3 速度感応アクセラレーション / ボタン / UART イベントキュー
 │   └── Src/
@@ -174,6 +176,7 @@ MXC-03/
 │       ├── bass_preamp.cpp         # CMSIS-DSP Biquad 係数計算・atomic パラメータ制御
 │       ├── auto_wah.cpp            # ステレオ対応エンベロープ検出・atomic パラメータ制御
 │       ├── display_engine.cpp      # 描画プリミティブ・高精細フォント・ハイブリッド 1B/2B RLE 非同期送信
+│       ├── settings_storage.cpp    # Flash Word (32B) ログ追記・CRC32検証・Factory Reset 実装
 │       ├── ui_controller.cpp       # 4タブ UI (6chブロックメーター/ペダルボードFX/チューナー/SYS設定)
 │       └── ui_input_manager.cpp    # 入力ポーリング・デバウンス・長押し・速度加速・UART エラー復帰
 ├── Middlewares/Third_Party/tinyusb/
@@ -238,7 +241,8 @@ uv run Simulation/oled_simulator.py COM3
 - [x] **#005 `main.cpp` モジュール分割・UI テーブル駆動化・DSP 細部と未使用コード整理** — 完了。
 - [x] **#003 / #006 TinyUSB (UAC 1.0 Full-Duplex) 移行 & 録音デバイス（USB Audio IN）対応** — メイン機（H723）の USB スタックを TinyUSB v0.21.0 へ移行し、48 kHz / 16-bit / Stereo の再生＋録音同時動作（Explicit Feedback＋47–49 frames 動的 TX 制御＋録音ソース切替基盤）を実現完了。
 - [x] **#002 PS4 / Nintendo Switch などのコンソール機が USB Feedback に非対応な問題** — F411 (`mxc-03-usb-bridge`) および H723 (`mxc-03-dsp`) の両方に共通モジュール `AudioResampler`（Stage 1: 4 点 3 次 Hermite ASRC＋臨界減衰 PI 制御＋2 段階ハイブリッド自動判別）と USB 最優先の NVIC 階層を実装済み（将来の高音質化 Step 2: 16-tap ポリフェーズ FIR は Issue #13 にて管理）。
-- [x] **#16 1.47" (`320×172`) 1 エンコーダ 1 ボタン UI 全面刷新（6ch レベルメーター / Mono・Stereo 切替 / 自己記述 FX 編集 / YIN クロマチックチューナー / 録音ソース切替）** — 完了（設定の Flash 不揮発保存は別 Issue にて継続）。
+- [x] **#16 1.47" (`320×172`) 1 エンコーダ 1 ボタン UI 全面刷新（6ch レベルメーター / Mono・Stereo 切替 / 自己記述 FX 編集 / YIN クロマチックチューナー / 録音ソース切替）** — 完了。
+- [x] **#27 設定の不揮発保存（内蔵 Flash Sector 7 への CRC32 付き 3 秒自動保存・起動時自動コンパクション・Factory Reset）** — 完了。
 - [ ] **#17 実機 1.47" (`320×172`) ST7789 IPS ディスプレイ SPI DMA ドライバ実装**。
 
 ---

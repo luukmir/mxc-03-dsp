@@ -10,6 +10,7 @@
 #include "display_engine.hpp"
 #include "effects_chain.hpp"
 #include "pitch_tuner.hpp"
+#include "settings_storage.hpp"
 #include "usb_audio_app.hpp"
 #include <algorithm>
 #include <array>
@@ -111,6 +112,13 @@ constexpr std::array<TabLayout, TabCount> TabLayouts{{
 }};
 
 constexpr int SysItemCount{5};
+constexpr uint32_t SysStatusToastMs{1500U};
+
+enum class SysFlashStatus : uint8_t {
+  None = 0U,
+  ResetOk = 1U,
+  ResetError = 2U
+};
 
 struct ControllerState {
   Tab activeTab{Tab::Mix};
@@ -134,6 +142,9 @@ struct ControllerState {
   // SYS state
   SysSubMode sysMode{SysSubMode::SelectItem};
   int selectedSysItem{0}; // 0..SysItemCount-1
+  bool resetConfirmPending{false};
+  SysFlashStatus flashStatus{SysFlashStatus::None};
+  uint32_t flashStatusUntilMs{0U};
 
   // Timing & dirty-tracking for idle-free rendering on static screens
   uint32_t lastTickMs{0U};
@@ -213,6 +224,7 @@ void enterTab(Tab nextTab) {
     uiState.fxMode = FxSubMode::SelectSlot;
   } else if (nextTab == Tab::Sys) {
     uiState.sysMode = SysSubMode::SelectItem;
+    uiState.resetConfirmPending = false;
   }
   syncTunerActivation();
 }
@@ -248,6 +260,7 @@ void handleMixEvent(Event ev, int8_t accelStep) {
     if (ev == Event::RotateCw || ev == Event::RotateCcw) {
       nudgeGain(Mixer::param.gainMaster, dir * step);
       uiState.masterToastUntilMs = uiState.lastTickMs + MasterOverlayMs;
+      SettingsStorage::markDirty(uiState.lastTickMs);
     } else if (ev == Event::Click) {
       uiState.mixMode = MixSubMode::SelectChannel;
     } else if (ev == Event::LongPress) {
@@ -270,6 +283,7 @@ void handleMixEvent(Event ev, int8_t accelStep) {
     if (ev == Event::RotateCw || ev == Event::RotateCcw) {
       const auto &ch{activeChannelAt(uiState.selectedChannel)};
       nudgeGain(Mixer::param.*(ch.gainMember), dir * step);
+      SettingsStorage::markDirty(uiState.lastTickMs);
     } else if (ev == Event::Click) {
       uiState.mixMode = MixSubMode::SelectChannel;
     } else if (ev == Event::LongPress) {
@@ -316,6 +330,7 @@ void handleFxEvent(Event ev, int8_t accelStep) {
     } else if (ev == Event::Click) {
       if (uiState.selectedFxRow == 0) {
         FX::toggleBypass(static_cast<size_t>(uiState.selectedFxSlot));
+        SettingsStorage::markDirty(uiState.lastTickMs);
       } else {
         uiState.fxMode = FxSubMode::EditParam;
       }
@@ -347,6 +362,7 @@ void handleFxEvent(Event ev, int8_t accelStep) {
           std::min(desc.maxVal,
                    current + static_cast<float32_t>(dir * effStep) * desc.step))};
       fx->setParam(paramIdx, next);
+      SettingsStorage::markDirty(uiState.lastTickMs);
     } else if (ev == Event::Click || ev == Event::LongPress) {
       uiState.fxMode = FxSubMode::SelectParam;
     }
@@ -374,14 +390,17 @@ int centerTextY(int boxY, int boxH, Font font) {
 void handleTuneEvent(Event ev) {
   if (ev == Event::Click) {
     PitchTuner::setMuteEnabled(!PitchTuner::isMuteEnabled());
+    SettingsStorage::markDirty(uiState.lastTickMs);
   } else if (ev == Event::RotateCw) {
     PitchTuner::setReferenceA4Hz(
         static_cast<uint16_t>(PitchTuner::getReferenceA4Hz() + 1U));
     uiState.tunerRefToastUntilMs = uiState.lastTickMs + MasterOverlayMs;
+    SettingsStorage::markDirty(uiState.lastTickMs);
   } else if (ev == Event::RotateCcw) {
     PitchTuner::setReferenceA4Hz(
         static_cast<uint16_t>(PitchTuner::getReferenceA4Hz() - 1U));
     uiState.tunerRefToastUntilMs = uiState.lastTickMs + MasterOverlayMs;
+    SettingsStorage::markDirty(uiState.lastTickMs);
   } else if (ev == Event::LongPress) {
     enterTabSelect();
   }
@@ -392,6 +411,7 @@ void handleSysEvent(Event ev) {
 
   if (uiState.sysMode == SysSubMode::SelectItem) {
     if (ev == Event::RotateCw || ev == Event::RotateCcw) {
+      uiState.resetConfirmPending = false;
       uiState.selectedSysItem =
           wrapIndex(uiState.selectedSysItem, delta, SysItemCount);
     } else if (ev == Event::Click) {
@@ -405,6 +425,7 @@ void handleSysEvent(Event ev) {
         if (uiState.selectedChannel >= activeChannelCount()) {
           uiState.selectedChannel = activeChannelCount() - 1;
         }
+        SettingsStorage::markDirty(uiState.lastTickMs);
         break;
       }
       case 1: {
@@ -414,6 +435,7 @@ void handleSysEvent(Event ev) {
                 ? AudioPipeline::RecordSource::MasterLoopback
                 : AudioPipeline::RecordSource::AdcPostFx};
         AudioPipeline::setRecordSource(nextSrc);
+        SettingsStorage::markDirty(uiState.lastTickMs);
         break;
       }
       case 2:
@@ -421,18 +443,39 @@ void handleSysEvent(Event ev) {
         break;
       case 3:
         PitchTuner::setMuteEnabled(!PitchTuner::isMuteEnabled());
+        SettingsStorage::markDirty(uiState.lastTickMs);
         break;
+      case 4: {
+        if (!uiState.resetConfirmPending) {
+          uiState.resetConfirmPending = true;
+        } else {
+          uiState.resetConfirmPending = false;
+          const bool ok{SettingsStorage::factoryReset()};
+          if (uiState.selectedChannel >= activeChannelCount()) {
+            uiState.selectedChannel = 0;
+          }
+          uiState.flashStatus =
+              ok ? SysFlashStatus::ResetOk : SysFlashStatus::ResetError;
+          uiState.flashStatusUntilMs = uiState.lastTickMs + SysStatusToastMs;
+        }
+        break;
+      }
       default:
         break;
       }
     } else if (ev == Event::LongPress) {
-      enterTabSelect();
+      if (uiState.resetConfirmPending) {
+        uiState.resetConfirmPending = false;
+      } else {
+        enterTabSelect();
+      }
     }
   } else {
     if (ev == Event::RotateCw || ev == Event::RotateCcw) {
       const int nextHz{static_cast<int>(PitchTuner::getReferenceA4Hz()) + delta};
       if (nextHz > 0) {
         PitchTuner::setReferenceA4Hz(static_cast<uint16_t>(nextHz));
+        SettingsStorage::markDirty(uiState.lastTickMs);
       }
     } else if (ev == Event::Click || ev == Event::LongPress) {
       uiState.sysMode = SysSubMode::SelectItem;
@@ -1069,66 +1112,118 @@ void renderTuneScreen() {
 
 void renderSysScreen() {
   const auto inMode{AudioPipeline::getInputMode()};
-  const auto recSrc{AudioPipeline::getRecordSource()};
+  const bool loopbackOn{AudioPipeline::getRecordSource() ==
+                        AudioPipeline::RecordSource::MasterLoopback};
   const uint16_t refA4{PitchTuner::getReferenceA4Hz()};
   const bool mutePref{PitchTuner::isMuteEnabled()};
-  const size_t activeFx{FX::activeEffectCount()};
-  const size_t totalFx{FX::populatedSlotCount()};
+  const bool flashToastActive{
+      uiState.flashStatus != SysFlashStatus::None &&
+      uiState.flashStatusUntilMs != 0U &&
+      static_cast<int32_t>(uiState.flashStatusUntilMs - uiState.lastTickMs) >
+          0};
 
   const std::array<const char *, SysItemCount> labels{{
       "Input Mode",
-      "Rec Source",
+      "Loopback",
       "Tuner Ref A4",
       "Tuner Mute",
-      "Active Effects",
+      "Factory Reset",
   }};
 
   std::array<char[24], SysItemCount> values{};
   std::snprintf(values[0], sizeof(values[0]), "%s",
                 (inMode == AudioPipeline::InputMode::Stereo) ? "Stereo"
                                                              : "Mono");
-  std::snprintf(values[1], sizeof(values[1]), "%s",
-                (recSrc == AudioPipeline::RecordSource::AdcPostFx)
-                    ? "ADC + FX"
-                    : "Loopback");
+  std::snprintf(values[1], sizeof(values[1]), "%s", loopbackOn ? "ON" : "OFF");
   std::snprintf(values[2], sizeof(values[2]), "%u Hz",
                 static_cast<unsigned>(refA4));
   std::snprintf(values[3], sizeof(values[3]), "%s", mutePref ? "ON" : "OFF");
-  std::snprintf(values[4], sizeof(values[4]), "%u / %u",
-                static_cast<unsigned>(activeFx),
-                static_cast<unsigned>(totalFx));
+
+  if (uiState.resetConfirmPending) {
+    std::snprintf(values[4], sizeof(values[4]), "Confirm?");
+  } else if (flashToastActive &&
+             uiState.flashStatus == SysFlashStatus::ResetOk) {
+    std::snprintf(values[4], sizeof(values[4]), "RESET!");
+  } else if (flashToastActive &&
+             uiState.flashStatus == SysFlashStatus::ResetError) {
+    std::snprintf(values[4], sizeof(values[4]), "ERROR");
+  } else {
+    values[4][0] = '\0';
+  }
 
   const std::array<Color, SysItemCount> valColors{{
       Color::White,
-      (recSrc == AudioPipeline::RecordSource::AdcPostFx) ? Color::Accent
-                                                         : Color::Orange,
+      loopbackOn ? Color::Orange : Color::Muted,
       Color::White,
       mutePref ? Color::Red : Color::Muted,
-      (activeFx > 0U) ? Color::Green : Color::Muted,
+      uiState.resetConfirmPending
+          ? Color::Orange
+          : ((flashToastActive &&
+              uiState.flashStatus == SysFlashStatus::ResetOk)
+                 ? Color::GreenBright
+                 : ((flashToastActive &&
+                     uiState.flashStatus == SysFlashStatus::ResetError)
+                        ? Color::Red
+                        : Color::Muted)),
   }};
 
   for (int i = 0; i < SysItemCount; ++i) {
     const int rowY{32 + i * 27};
     const bool isSelected{!uiState.isTabSelect && (uiState.selectedSysItem == i)};
     const bool isEditing{isSelected && (uiState.sysMode == SysSubMode::EditItem)};
+    const bool isResetRow{i == (SysItemCount - 1)};
 
-    Display::fillRoundedRect(14, rowY, 292, 23, 5,
-                             isEditing ? Color::SurfaceHi : Color::Surface);
-    Display::drawRoundedRect(14, rowY, 292, 23, 5,
-                             isEditing
-                                 ? Color::Accent
-                                 : (isSelected ? Color::White : Color::Border));
+    Color rowBg{isEditing ? Color::SurfaceHi : Color::Surface};
+    Color rowBorder{isEditing ? Color::Accent
+                              : (isSelected ? Color::White : Color::Border)};
+    Color barColor{Color::Accent};
+    Color labelColor{isSelected ? Color::White : Color::Text};
+    Color valueColor{isEditing ? Color::Accent
+                               : valColors[static_cast<size_t>(i)]};
+
+    if (isResetRow) {
+      if (uiState.resetConfirmPending) {
+        rowBg = Color::Orange;
+        rowBorder = Color::White;
+        barColor = Color::Bg;
+        labelColor = Color::Bg;
+        valueColor = Color::Bg;
+      } else if (flashToastActive &&
+                 uiState.flashStatus == SysFlashStatus::ResetOk) {
+        rowBg = Color::Green;
+        rowBorder = Color::GreenBright;
+        barColor = Color::Bg;
+        labelColor = Color::Bg;
+        valueColor = Color::Bg;
+      } else if (flashToastActive &&
+                 uiState.flashStatus == SysFlashStatus::ResetError) {
+        rowBg = Color::Red;
+        rowBorder = Color::White;
+        barColor = Color::Bg;
+        labelColor = Color::White;
+        valueColor = Color::White;
+      } else {
+        rowBg = isSelected ? Color::White : Color::Text;
+        rowBorder = isSelected ? Color::Accent : Color::Text;
+        barColor = Color::Accent;
+        labelColor = Color::Bg;
+        valueColor = Color::Bg;
+      }
+    }
+
+    Display::fillRoundedRect(14, rowY, 292, 23, 5, rowBg);
+    Display::drawRoundedRect(14, rowY, 292, 23, 5, rowBorder);
     if (isSelected) {
-      Display::fillRect(16, rowY + 4, 3, 15, Color::Accent);
+      Display::fillRect(16, rowY + 4, 3, 15, barColor);
     }
 
     const int textY{centerTextY(rowY, 23, Font::Medium)};
-    Display::drawText(26, textY, labels[static_cast<size_t>(i)],
-                      isSelected ? Color::White : Color::Text, Font::Medium);
-    Display::drawTextRight(296, textY, values[static_cast<size_t>(i)],
-                           isEditing ? Color::Accent
-                                     : valColors[static_cast<size_t>(i)],
-                           Font::Medium);
+    Display::drawText(26, textY, labels[static_cast<size_t>(i)], labelColor,
+                      Font::Medium);
+    if (values[static_cast<size_t>(i)][0] != '\0') {
+      Display::drawTextRight(296, textY, values[static_cast<size_t>(i)],
+                             valueColor, Font::Medium);
+    }
   }
 }
 } // namespace
@@ -1190,6 +1285,7 @@ void tick(uint32_t nowMs) {
   uiState.lastTickMs = nowMs;
   AudioMeter::update(nowMs);
   PitchTuner::process(nowMs);
+  SettingsStorage::pollAutoSave(nowMs);
 
   const Tab viewTab{uiState.isTabSelect ? uiState.highlightedTab
                                         : uiState.activeTab};
@@ -1201,7 +1297,11 @@ void tick(uint32_t nowMs) {
   const bool tunerToast{
       uiState.tunerRefToastUntilMs != 0U &&
       static_cast<int32_t>(uiState.tunerRefToastUntilMs - nowMs) > 0};
-  const bool toastActive{masterToast || tunerToast};
+  const bool flashToast{
+      uiState.flashStatus != SysFlashStatus::None &&
+      uiState.flashStatusUntilMs != 0U &&
+      static_cast<int32_t>(uiState.flashStatusUntilMs - nowMs) > 0};
+  const bool toastActive{masterToast || tunerToast || flashToast};
 
   if (anyClip != uiState.prevAnyClipping ||
       micStream != uiState.prevMicStreaming ||

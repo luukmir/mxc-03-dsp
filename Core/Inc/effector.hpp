@@ -62,4 +62,7 @@ public:
     (void)index;
     (void)value;
   }
+
+  /** @brief Restore all parameters of this effect to factory defaults. */
+  virtual void resetDefaults() {}
 };
