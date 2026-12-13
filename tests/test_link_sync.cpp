@@ -121,3 +121,72 @@ TEST_CASE(linksync_disconnect_clears_buffer_and_unlocks) {
     CHECK(sample == 0);
   }
 }
+
+TEST_CASE(linksync_rear_channel_operates_independently_of_front) {
+  MockHal::reset();
+  frontUSBRxBuffer.fill(0);
+  rearUSBRxBuffer.fill(0);
+  LinkSync::initialize();
+
+  // Lock both Front and Rear channels
+  MockHal::f411ReadyIn() = GPIO_PIN_SET;
+  MockHal::f411RearReadyIn() = GPIO_PIN_SET;
+  LinkSync::syncInitialReadyState();
+
+  auto fillBuf = [](std::array<int32_t, AudioConfig::DMABufferSize> &buf,
+                    uint32_t start, uint16_t leftWord, uint16_t rightWord) {
+    for (uint32_t i = 0U; i + 1U < AudioConfig::SamplesPerBlock; i += 2U) {
+      buf[start + i] = static_cast<int32_t>(leftWord);
+      buf[start + i + 1U] = static_cast<int32_t>(rightWord);
+    }
+  };
+
+  fillBuf(frontUSBRxBuffer, 0U, LinkSync::DummyPatternLeft,
+          LinkSync::DummyPatternRight);
+  fillBuf(rearUSBRxBuffer, 0U, LinkSync::DummyPatternLeft,
+          LinkSync::DummyPatternRight);
+
+  // Lock Front only first -> Rear must remain unlocked
+  for (uint32_t i = 0U; i < LinkSync::StableBlocksRequired; ++i) {
+    LinkSync::onFrontUsbBlockReceived(0U);
+  }
+  fillBuf(frontUSBRxBuffer, 0U, 0x1111U, 0x2222U);
+  LinkSync::onFrontUsbBlockReceived(0U);
+  CHECK(LinkSync::isFrontUsbLocked());
+  CHECK(!LinkSync::isRearUsbLocked());
+  CHECK(MockHal::h723RearReadyOut() == GPIO_PIN_RESET);
+
+  // Now lock Rear with 8 valid blocks + real audio switch
+  for (uint32_t i = 0U; i < LinkSync::StableBlocksRequired - 1U; ++i) {
+    LinkSync::onRearUsbBlockReceived(0U);
+    CHECK(MockHal::h723RearReadyOut() == GPIO_PIN_RESET);
+  }
+  LinkSync::onRearUsbBlockReceived(0U);
+  CHECK(MockHal::h723RearReadyOut() == GPIO_PIN_SET);
+  CHECK(!LinkSync::isRearUsbLocked());
+
+  fillBuf(rearUSBRxBuffer, 0U, 0x3333U, 0x4444U);
+  LinkSync::onRearUsbBlockReceived(0U);
+  CHECK(LinkSync::isRearUsbLocked());
+
+  // Rear fade-in starts from 0.0 and reaches 1.0 independently of Front
+  CHECK_NEAR(LinkSync::consumeFadeGain(LinkSync::Channel::Rear), 0.0f, 1e-6);
+  for (uint32_t f = 1U; f < LinkSync::UsbFadeInFrames; ++f) {
+    const float32_t g = LinkSync::consumeFadeGain(LinkSync::Channel::Rear);
+    CHECK(g > 0.0f && g < 1.0f);
+  }
+  CHECK_NEAR(LinkSync::consumeFadeGain(LinkSync::Channel::Rear), 1.0f, 1e-6);
+
+  // Disconnect Rear only -> Rear clears & unlocks while Front stays locked
+  MockHal::f411RearReadyIn() = GPIO_PIN_RESET;
+  LinkSync::pollDisconnect();
+
+  CHECK(!LinkSync::isRearUsbLocked());
+  CHECK(MockHal::h723RearReadyOut() == GPIO_PIN_RESET);
+  for (int32_t sample : rearUSBRxBuffer) {
+    CHECK(sample == 0);
+  }
+  CHECK(LinkSync::isFrontUsbLocked());
+  CHECK(MockHal::h723ReadyOut() == GPIO_PIN_SET);
+  CHECK(frontUSBRxBuffer[0] == 0x1111);
+}

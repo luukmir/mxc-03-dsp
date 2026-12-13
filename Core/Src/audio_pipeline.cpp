@@ -151,17 +151,21 @@ void mixFrontUSBAudio(uint32_t start, uint32_t numFrames) {
 }
 
 void mixRearUSBAudio(uint32_t start, uint32_t numFrames) {
+  if (!LinkSync::isRearUsbLocked()) {
+    return;
+  }
+
   float32_t peak{0.0f};
   for (uint32_t i = start, j = 0U; j < numFrames; ++j, i += 2U) {
     const int16_t usbLeftRaw{static_cast<int16_t>(rearUSBRxBuffer[i] & 0xFFFF)};
     const int16_t usbRightRaw{
         static_cast<int16_t>(rearUSBRxBuffer[i + 1U] & 0xFFFF)};
+    const float32_t fadeGain{LinkSync::consumeFadeGain(LinkSync::Channel::Rear)};
+    const float32_t totalGain{Mixer::param.gainRearUSB * fadeGain};
     const float32_t usbLeft{static_cast<float32_t>(usbLeftRaw) *
-                            Audio::Convert::Int16ToFloat *
-                            Mixer::param.gainRearUSB};
+                            Audio::Convert::Int16ToFloat * totalGain};
     const float32_t usbRight{static_cast<float32_t>(usbRightRaw) *
-                             Audio::Convert::Int16ToFloat *
-                             Mixer::param.gainRearUSB};
+                             Audio::Convert::Int16ToFloat * totalGain};
     const float32_t absL{std::fabs(usbLeft)};
     const float32_t absR{std::fabs(usbRight)};
     const float32_t framePeak{(absL > absR) ? absL : absR};

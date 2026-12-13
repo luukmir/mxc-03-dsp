@@ -9,5 +9,7 @@
 // Backing storage for LinkSync tests (normally defined in Core/Src/audio_system.cpp)
 __attribute__((aligned(32)))
 std::array<int32_t, AudioConfig::DMABufferSize> frontUSBRxBuffer{};
+__attribute__((aligned(32)))
+std::array<int32_t, AudioConfig::DMABufferSize> rearUSBRxBuffer{};
 
 int main() { return TestFramework::runAll(); }

@@ -70,6 +70,11 @@ void Error_Handler(void);
 #define F411_READY_IN_Pin GPIO_PIN_8
 #define F411_READY_IN_GPIO_Port GPIOF
 
+#define H723_REAR_READY_OUT_Pin GPIO_PIN_1
+#define H723_REAR_READY_OUT_GPIO_Port GPIOG
+#define F411_REAR_READY_IN_Pin GPIO_PIN_9
+#define F411_REAR_READY_IN_GPIO_Port GPIOF
+
 /* USER CODE END Private defines */
 
 #ifdef __cplusplus
