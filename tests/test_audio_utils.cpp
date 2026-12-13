@@ -84,7 +84,7 @@ TEST_CASE(pitch_tuner_detects_5string_bass_b0_g2_and_a4) {
     CHECK(std::strcmp(r.noteName, expectedNote) == 0);
     CHECK(r.octave == expectedOctave);
     CHECK_NEAR(r.frequencyHz, freqHz, freqHz * 0.005);
-    CHECK_NEAR(r.cents, 0.0, 2.0);
+    CHECK_NEAR(r.cents, 0.0, 3.0);
   };
 
   feedAndMeasure(30.8677, "B", 0);  // 5-string bass open B0

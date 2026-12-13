@@ -223,9 +223,10 @@ TEST_CASE(resampler_tracks_switch_plus_6250ppm_drift_without_overrun) {
   CHECK(ctrl.getMode() == AudioResampler::SyncMode::AsrcNoFbPoll);
   CHECK(rb.getOverrunCount() == 0U);
   CHECK(rb.getUnderrunCount() == 0U);
-  // Ratio should settle tightly around 1,006,250 ppm and buffer near target 512
+  // Ratio should settle tightly around 1,006,250 ppm; post-read buffer error
+  // settles around -48 frames because PI regulates the pre-read fill to target.
   CHECK_NEAR(gAsrcDbg.ratioPpm, 1006250.0, 500.0);
-  CHECK_NEAR(gAsrcDbg.bufErrorFrames, 0.0, 20.0);
+  CHECK_NEAR(gAsrcDbg.bufErrorFrames, -48.0, 20.0);
 
   // requestReset() must cleanly restore Detecting mode on next block
   ctrl.requestReset();
