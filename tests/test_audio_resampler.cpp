@@ -256,6 +256,11 @@ TEST_CASE(resampler_kernel_16tap_fir_flatness_and_sinad) {
     const float mu = static_cast<float>(i) / 128.0f;
     const float y = AudioResampler::Kernel::interpolate(dcRing, wr, mu);
     CHECK_NEAR(y, 10000.0, 1e-2);
+    float sL = 0.0f;
+    float sR = 0.0f;
+    AudioResampler::Kernel::interpolateStereo(dcRing, impulseRing, wr, mu, sL, sR);
+    CHECK_NEAR(sL, y, 1e-4);
+    CHECK_NEAR(sR, AudioResampler::Kernel::interpolate(impulseRing, wr, mu), 1e-4);
   }
 
   // 2. Verify high-frequency flatness (<= 0.02 dB) and SINAD (> 80 dB) up to 15 kHz
