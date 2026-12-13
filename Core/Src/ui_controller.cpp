@@ -1171,58 +1171,25 @@ void renderSysScreen() {
     const int rowY{32 + i * 27};
     const bool isSelected{!uiState.isTabSelect && (uiState.selectedSysItem == i)};
     const bool isEditing{isSelected && (uiState.sysMode == SysSubMode::EditItem)};
-    const bool isResetRow{i == (SysItemCount - 1)};
 
-    Color rowBg{isEditing ? Color::SurfaceHi : Color::Surface};
-    Color rowBorder{isEditing ? Color::Accent
-                              : (isSelected ? Color::White : Color::Border)};
-    Color barColor{Color::Accent};
-    Color labelColor{isSelected ? Color::White : Color::Text};
-    Color valueColor{isEditing ? Color::Accent
-                               : valColors[static_cast<size_t>(i)]};
-
-    if (isResetRow) {
-      if (uiState.resetConfirmPending) {
-        rowBg = Color::Orange;
-        rowBorder = Color::White;
-        barColor = Color::Bg;
-        labelColor = Color::Bg;
-        valueColor = Color::Bg;
-      } else if (flashToastActive &&
-                 uiState.flashStatus == SysFlashStatus::ResetOk) {
-        rowBg = Color::Green;
-        rowBorder = Color::GreenBright;
-        barColor = Color::Bg;
-        labelColor = Color::Bg;
-        valueColor = Color::Bg;
-      } else if (flashToastActive &&
-                 uiState.flashStatus == SysFlashStatus::ResetError) {
-        rowBg = Color::Red;
-        rowBorder = Color::White;
-        barColor = Color::Bg;
-        labelColor = Color::White;
-        valueColor = Color::White;
-      } else {
-        rowBg = isSelected ? Color::White : Color::Text;
-        rowBorder = isSelected ? Color::Accent : Color::Text;
-        barColor = Color::Accent;
-        labelColor = Color::Bg;
-        valueColor = Color::Bg;
-      }
-    }
-
-    Display::fillRoundedRect(14, rowY, 292, 23, 5, rowBg);
-    Display::drawRoundedRect(14, rowY, 292, 23, 5, rowBorder);
+    Display::fillRoundedRect(14, rowY, 292, 23, 5,
+                             isEditing ? Color::SurfaceHi : Color::Surface);
+    Display::drawRoundedRect(14, rowY, 292, 23, 5,
+                             isEditing
+                                 ? Color::Accent
+                                 : (isSelected ? Color::White : Color::Border));
     if (isSelected) {
-      Display::fillRect(16, rowY + 4, 3, 15, barColor);
+      Display::fillRect(16, rowY + 4, 3, 15, Color::Accent);
     }
 
     const int textY{centerTextY(rowY, 23, Font::Medium)};
-    Display::drawText(26, textY, labels[static_cast<size_t>(i)], labelColor,
-                      Font::Medium);
+    Display::drawText(26, textY, labels[static_cast<size_t>(i)],
+                      isSelected ? Color::White : Color::Text, Font::Medium);
     if (values[static_cast<size_t>(i)][0] != '\0') {
       Display::drawTextRight(296, textY, values[static_cast<size_t>(i)],
-                             valueColor, Font::Medium);
+                             isEditing ? Color::Accent
+                                       : valColors[static_cast<size_t>(i)],
+                             Font::Medium);
     }
   }
 }
