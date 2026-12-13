@@ -21,18 +21,18 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
-#include "audio_meter.hpp"
-#include "audio_pipeline.hpp"
-#include "audio_system.hpp"
-#include "display_engine.hpp"
-#include "effects_chain.hpp"
-#include "link_sync.hpp"
-#include "pitch_tuner.hpp"
+#include "audio/audio_meter.hpp"
+#include "audio/audio_pipeline.hpp"
+#include "audio/audio_system.hpp"
+#include "audio/link_sync.hpp"
+#include "audio/pitch_tuner.hpp"
+#include "fx/effects_chain.hpp"
 #include "settings_storage.hpp"
 #include "tusb.h"
-#include "ui_controller.hpp"
-#include "ui_input_manager.hpp"
-#include "usb_hw.h"
+#include "ui/display_engine.hpp"
+#include "ui/ui_controller.hpp"
+#include "ui/ui_input_manager.hpp"
+#include "usb/usb_hw.h"
 
 /* USER CODE END Includes */
 
@@ -146,7 +146,21 @@ int main(void)
   HAL_Init();
 
   /* USER CODE BEGIN Init */
+  // Enable 32 KB L1 Instruction Cache (safe with all DMA, huge Flash speedup).
+  SCB_EnableICache();
 
+  // Enable Cortex-M7 FPU Flush-to-Zero (FZ) and Default-NaN (DN) in FPDSCR
+  // (automatically inherited by every audio/USB ISR) and active FPSCR so
+  // decaying reverb/delay/filter tails never stall on subnormal floats.
+  constexpr uint32_t kFpuFzDnMask{FPU_FPDSCR_FZ_Msk | FPU_FPDSCR_DN_Msk};
+  FPU->FPDSCR |= kFpuFzDnMask;
+  __set_FPSCR(__get_FPSCR() | kFpuFzDnMask);
+
+  // Enable DWT cycle counter for real-time 1 ms audio DSP load metering.
+  CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
+  DWT->LAR = 0xC5ACCE55UL;
+  DWT->CYCCNT = 0U;
+  DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
   /* USER CODE END Init */
 
   /* Configure the system clock */

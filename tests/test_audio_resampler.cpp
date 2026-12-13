@@ -3,7 +3,7 @@
  * @brief Unit tests for AudioResampler (2-stage Feedback detection, Hermite ASRC, PI loop).
  */
 
-#include "audio_resampler.hpp"
+#include "audio/audio_resampler.hpp"
 #include "test_framework.hpp"
 #include <array>
 #include <cmath>

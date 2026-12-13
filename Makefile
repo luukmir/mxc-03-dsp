@@ -53,9 +53,9 @@ INCLUDES := \
 COMMON_FLAGS := $(MCU_FLAGS) $(OPT_FLAGS) $(DEFS) $(INCLUDES) \
 	-ffunction-sections -fdata-sections --specs=nano.specs
 
-# Auto-discover sources so new Core/Src files require no Makefile edits
-CORE_CPP_SRCS := $(sort $(wildcard Core/Src/*.cpp))
-CORE_C_SRCS   := $(sort $(wildcard Core/Src/*.c))
+# Auto-discover sources (including audio/fx/ui/usb subfolders) so new Core/Src files require no Makefile edits
+CORE_CPP_SRCS := $(sort $(wildcard Core/Src/*.cpp) $(wildcard Core/Src/*/*.cpp))
+CORE_C_SRCS   := $(sort $(wildcard Core/Src/*.c) $(wildcard Core/Src/*/*.c))
 ASM_SRCS      := Core/Startup/startup_stm32h723zgtx.s
 
 HAL_C_SRCS    := $(sort $(wildcard Drivers/STM32H7xx_HAL_Driver/Src/*.c))
@@ -130,7 +130,7 @@ $(BUILD_DIR)/%.o: %.s
 	$(AS) $(ASFLAGS) -c $< -o $@
 
 # Verify audio_resampler.o pulls in no soft-float double (__aeabi_d*) or libm calls
-check-symbols: $(BUILD_DIR)/Core/Src/audio_resampler.o
+check-symbols: $(BUILD_DIR)/Core/Src/audio/audio_resampler.o
 	@echo "Checking undefined symbols in $< ..."
 	@sh -c 'syms=$$($(NM) -u "$<" | grep -E "(__aeabi_d|(^|[^a-zA-Z0-9_])(sin|cos|tan|pow|log|exp|sqrt)f?$$)" || true); \
 	if [ -n "$$syms" ]; then \
@@ -148,10 +148,12 @@ HOST_TEST_SRCS := \
 	tests/test_audio_resampler.cpp \
 	tests/test_link_sync.cpp \
 	tests/test_audio_utils.cpp \
-	Core/Src/audio_resampler.cpp \
-	Core/Src/link_sync.cpp \
-	Core/Src/audio_meter.cpp \
-	Core/Src/pitch_tuner.cpp
+	tests/test_effects.cpp \
+	Core/Src/audio/audio_resampler.cpp \
+	Core/Src/audio/link_sync.cpp \
+	Core/Src/audio/audio_meter.cpp \
+	Core/Src/audio/pitch_tuner.cpp \
+	$(sort $(wildcard Core/Src/fx/*.cpp))
 
 test:
 	@$(call MKDIR_P,$(BUILD_DIR))

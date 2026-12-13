@@ -3,8 +3,8 @@
  * @brief Unit tests for H723 I2S LinkSync receiver handshake and fade-in.
  */
 
-#include "audio_system.hpp"
-#include "link_sync.hpp"
+#include "audio/audio_system.hpp"
+#include "audio/link_sync.hpp"
 #include "main.h"
 #include "test_framework.hpp"
 

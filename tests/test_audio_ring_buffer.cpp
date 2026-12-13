@@ -3,7 +3,7 @@
  * @brief Unit tests for lock-free SPSC AudioRingBuffer.
  */
 
-#include "audio_ring_buffer.hpp"
+#include "audio/audio_ring_buffer.hpp"
 #include "test_framework.hpp"
 #include <array>
 #include <cstdint>

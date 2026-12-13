@@ -5,10 +5,10 @@
  */
 
 #include "settings_storage.hpp"
-#include "audio_pipeline.hpp"
-#include "audio_system.hpp"
-#include "effects_chain.hpp"
-#include "pitch_tuner.hpp"
+#include "audio/audio_pipeline.hpp"
+#include "audio/audio_system.hpp"
+#include "audio/pitch_tuner.hpp"
+#include "fx/effects_chain.hpp"
 #include "stm32h7xx_hal.h"
 #include <cmath>
 #include <cstddef>
@@ -22,7 +22,7 @@ constexpr uint32_t StorageSectorIndex{FLASH_SECTOR_7};
 constexpr size_t FlashWordBytes{32U}; // STM32H7 256-bit Flash Word
 
 constexpr uint32_t RecordMagic{0x3343584DUL}; // "MXC3"
-constexpr uint16_t RecordVersion{1U};
+constexpr uint16_t RecordVersion{2U};
 constexpr size_t MaxSavedFxSlots{5U};
 constexpr size_t MaxSavedFxParams{6U};
 
@@ -50,7 +50,9 @@ struct alignas(32) SettingsRecord {
   uint16_t reserved0;
 
   float fxParams[MaxSavedFxSlots][MaxSavedFxParams];
-  uint32_t reserved[6];
+  uint8_t fxSlotIds[MaxSavedFxSlots];
+  uint8_t reserved1[3];
+  uint32_t reserved[4];
   uint32_t crc32;
 };
 
@@ -146,6 +148,7 @@ void captureCurrentState(SettingsRecord &rec, uint32_t seq) {
 
   uint8_t bypassMask{0U};
   for (size_t s = 0U; s < FX::MaxChainCount; ++s) {
+    rec.fxSlotIds[s] = static_cast<uint8_t>(FX::getSlotEffectId(s));
     if (FX::isBypassedEffect(s)) {
       bypassMask = static_cast<uint8_t>(bypassMask | (1U << s));
     }
@@ -188,13 +191,23 @@ void applyRecord(const SettingsRecord &rec) {
   PitchTuner::setReferenceA4Hz(rec.tunerRefA4Hz);
   PitchTuner::setMuteEnabled(rec.tunerMute != 0U);
 
+  // Detach all slots first so reordered effect IDs cannot collide during restore.
+  for (size_t s = 0U; s < FX::MaxChainCount; ++s) {
+    FX::setSlotEffect(s, FX::EffectId::None);
+  }
+  for (size_t s = 0U; s < FX::MaxChainCount; ++s) {
+    const uint8_t rawId{rec.fxSlotIds[s]};
+    if (rawId < static_cast<uint8_t>(FX::EffectId::Count)) {
+      FX::setSlotEffect(s, static_cast<FX::EffectId>(rawId));
+    }
+  }
+
   for (size_t s = 0U; s < FX::MaxChainCount; ++s) {
     Effector *fx{FX::getEffect(s)};
     if (fx == nullptr) {
+      FX::setBypass(s, true);
       continue;
     }
-    const bool bypassed{((rec.fxBypassMask >> s) & 1U) != 0U};
-    FX::setBypass(s, bypassed);
 
     const size_t pCount{
         (fx->paramCount() < MaxSavedFxParams) ? fx->paramCount()
@@ -205,6 +218,9 @@ void applyRecord(const SettingsRecord &rec) {
         fx->setParam(p, val);
       }
     }
+
+    const bool bypassed{((rec.fxBypassMask >> s) & 1U) != 0U};
+    FX::setBypass(s, bypassed);
   }
 }
 
@@ -395,13 +411,7 @@ bool factoryReset() {
   PitchTuner::setReferenceA4Hz(440U);
   PitchTuner::setMuteEnabled(false);
 
-  for (size_t s = 0U; s < FX::MaxChainCount; ++s) {
-    FX::setBypass(s, true);
-    Effector *fx{FX::getEffect(s)};
-    if (fx != nullptr) {
-      fx->resetDefaults();
-    }
-  }
+  FX::initializeChain();
 
   const bool erased{eraseSector7Safe()};
   lastSequence = 0U;
