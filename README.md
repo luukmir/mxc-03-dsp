@@ -24,7 +24,7 @@
 3. **リアルタイム DSP（C++14 / CMSIS-DSP / ロックフリー設計）**
    - 48 kHz / 1 ms（48 フレーム）ブロック単位で 32-bit float 内部処理を実行し、出力前に `[-1.0f, 1.0f]` クランプと NaN ガードで安全に int32 へ変換します。
    - USB 受信割り込みと SAI DMA 割り込み間のデータ受け渡しは `std::atomic` ベースの **オーバーフロー保護付きロックフリー・リングバッファ** (`AudioRingBuffer`) を使用し、割り込み優先度は短時間・確定的な USB (`1`) > オーディオメイン DMA (`2`) > サブオーディオ DMA (`3`) > SysTick (`10`) > UI (`12–15`) へ階層化することで、重い DSP / ASRC 処理中でも USB ISO フレーム欠落を防いでいます。
-   - 拡張可能な 5 スロット・エフェクトチェーン（抽象基底クラス `Effector`）を設計し、現在は **Bass Preamp（2 バンド・シェルフ EQ）** と **Auto-Wah（ステレオ対応エンベロープ追従フィルタ）** を実装しています。
+   - 拡張可能な最大 5 スロット・エフェクトチェーン（抽象基底クラス `Effector`）を設計しており、EQ / 歪み系 / モジュレーション系 / 空間系などを自由に組み込めます（現在は **Bass Preamp（2 バンド・シェルフ EQ）** と **Auto-Wah（ステレオ対応エンベロープ追従フィルタ）** を実装済み）。
 4. **1.47" カラー IPS (`320×172`) 向け 1 エンコーダ 1 ボタン UI と高速 PC シミュレータ**
    - 実機 **1.47" ST7789 IPS (`320×172`)** を見据えた 18 色インデックスカラー描画エンジン (`Display`, 55 KB VRAM) とピクセルグリッド設計の高精細フォント (`font_modern.hpp`) を搭載し、**`MIX` / `FX` / `TUNE` / `SYS`** の 4 タブを 1 エンコーダ＋1 ボタン（短押し／長押し・速度感応アクセラレーション付き）で操作できます。
    - **6 ストリップ・リアルタイムレベルメーター (`AudioMeter`)**（dB バリスティクス・ピークホールド・CLIP 警告・Mono/Stereo 入力切替）、**自己記述型 FX パラメータ編集**、**5 弦ベース `B0 (30.87 Hz)` 対応 YIN クロマチックチューナー (`PitchTuner`)**、および **内蔵 Flash 設定不揮発保存 (`SettingsStorage`, 3 秒デバウンス自動保存＋起動時コンパクション＋`Factory Reset`)** を統合しています。
@@ -51,7 +51,7 @@ flowchart LR
     subgraph H723["メイン機: mxc-03-dsp (STM32H723ZG @ 550 MHz)"]
         SAI4A["SAI4_A (Master RX / 48kHz クロック親)"]
         USB_RX["USB_OTG_HS RX (UAC1.0 OUT + Feedback)"]
-        FX["FX Chain (BassPreAmp / AutoWah)"]
+        FX["FX Chain (最大 5 スロット: EQ / 歪み / 変調 / 空間系 など)"]
         RB_RX["mainUSBRxBuffer + AudioResampler (ASRC)"]
         SAI1A["SAI1_A (Slave RX + LinkSync)"]
         SAI1B["SAI1_B (Slave RX + LinkSync)"]
@@ -112,7 +112,7 @@ flowchart LR
 | **Main USB ソフトウェア ASRC** | `AudioResampler::Controller`（F411 と共通モジュール）<br/>- Feedback 対応ホスト: ビットパーフェクト・バイパス（`mode = 1: FeedbackLocked`）<br/>- Feedback 非対応ホスト: 2 段階自動判別（`mode = 2: AsrcNoFbPoll` / `mode = 3: AsrcFbIgnored`: `|err| > 224` かつ 100 ms 窓非収束 400 ms で OS バースト誤爆を防止）→ 4 点 3 次 Hermite 補間＋臨界減衰 PI 制御（±1.5%） |
 | **録音ソース選択** | `AudioPipeline::RecordSource` — `SYS` タブの `Loopback` で切替可能（`OFF`: `AdcPostFx` ADC 楽器入力＋FX 適用後 / `ON`: `MasterLoopback` マスターミックス） |
 | **DMA 構成** | SAI4_A / SAI4_B: **BDMA** Ch0/Ch1（Circular、`.sram4` 配置）<br/>SAI1_A / SAI1_B: **DMA1** Stream0/Stream1（Circular） |
-| **エフェクトチェーン** | 最大 5 スロット（`FX::MaxChainCount = 5`）、スロット別バイパス対応（初期状態すべて BYPASS）、`EffectParamDesc` による自己記述パラメータ API・スレッドセーフ（atomic）更新<br/>- Slot 0: **BassPreAmp**（Low Shelf 60 Hz / High Shelf 4 kHz、最大 +18 dB、VOL 0–150%）<br/>- Slot 1: **AutoWah**（エンベロープ追従 Biquad、SENS / RESO / MIX / GAIN） |
+| **エフェクトチェーン** | 最大 5 スロット（`FX::MaxChainCount = 5`：EQ / 歪み系 / モジュレーション系 / 空間系などへ拡張可能）、スロット別バイパス対応（初期状態すべて BYPASS）、`EffectParamDesc` による自己記述パラメータ API・スレッドセーフ（atomic）更新<br/>- 実装済み Slot 0: **BassPreAmp**（Low Shelf 60 Hz / High Shelf 4 kHz、最大 +18 dB、VOL 0–150%）<br/>- 実装済み Slot 1: **AutoWah**（エンベロープ追従 Biquad、SENS / RESO / MIX / GAIN） |
 | **ミキサー系統** | **8ch 入力（2 Mono / 1 Stereo ADC ＋ 3 Stereo USB）＋ Master 出力**<br/>UI ストリップ：Mono 時 6 ストリップ（`In 1` / `In 2` / `USB 1` / `USB 2` / `USB 3` / `Master`）、Stereo 時 5 ストリップ（`Stereo In` / `USB 1–3` / `Master`）、1% 刻み＋速度感応エンコーダ加速（`1x→2x→5x→10x`） |
 | **レベルメーター / チューナー** | `AudioMeter`（ISR ロックフリーピーク取得 → メインループ `-48..0 dB` 減衰・ピークホールド・CLIP ラッチ）<br/>`PitchTuner`（ADC ドライ音 8 倍デシメーション → 6 kHz メインループ YIN ピッチ検出、`B0 30.87 Hz` 対応、A4 基準 438–445 Hz、サイレントチューニング用 `MUTE/THRU` 切替） |
 | **設定の不揮発保存** | `SettingsStorage`（内蔵 Flash Sector 7 `0x080E0000` / 128 KB に 192 B CRC32 付きレコードをログ追記、最大 682 スロット）<br/>- ミキサー音量・Input Mode・Loopback・FX バイパス/パラメータ・Tuner A4/Mute を変更後 **3 秒静止で自動保存**（~0.3 ms、無変更スキップ）<br/>- 起動時（オーディオ DMA 開始前）に 600 スロット到達で自動コンパクション、`SYS` タブから 2 段階確認付き `Factory Reset` に対応 |
